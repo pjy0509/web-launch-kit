@@ -1,3 +1,5 @@
+import {getGlobal} from "./get-global";
+
 interface HTMLPresentationAttributes {
     width?: string;
     height?: string;
@@ -12,7 +14,8 @@ interface HTMLPresentationAttributes {
 }
 
 export function createHiddenElement<K extends keyof HTMLElementTagNameMap>(tagName: K, focusable: boolean = true): HTMLElementTagNameMap[K] {
-    const element: HTMLElementTagNameMap[K] & HTMLPresentationAttributes = globalThis.document.createElement(tagName) as HTMLElementTagNameMap[K] & HTMLPresentationAttributes;
+    const document: Document = getGlobal().document as Document;
+    const element: HTMLElementTagNameMap[K] & HTMLPresentationAttributes = document.createElement(tagName) as HTMLElementTagNameMap[K] & HTMLPresentationAttributes;
 
     if (typeof element.width !== 'undefined') element.width = '0';
     if (typeof element.height !== 'undefined') element.height = '0';

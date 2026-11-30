@@ -1,31 +1,13 @@
-import packageJSON from "./package.json" assert {type: 'json'};
+import packageJSON from "./package.json" with {type: 'json'};
 import PlatformKit, {Browsers, type OS} from 'web-platform-kit';
 import EventKit from 'web-event-kit';
 import {createHiddenElement} from "./utils/create-hidden-element";
 import {getProductId, getProductIdAsync, getTrackId, getTrackIdAsync} from "./utils/get-id";
 import {getTopmostWindow} from "./utils/get-topmost-window";
+import {DocumentLike, getGlobal, GlobalLike} from "./utils/get-global";
 
-declare global {
-    interface Document {
-        webkitVisibilityState?: 'hidden' | 'visible';
-        mozVisibilityState?: 'hidden' | 'visible';
-        msVisibilityState?: 'hidden' | 'visible';
-        webkitHidden?: boolean;
-        mozHidden?: boolean;
-        msHidden?: boolean;
-    }
-
-    interface FileSystemDirectoryHandle {
-        values(): AsyncIterableIterator<FileSystemHandle>
-    }
-
-    interface SymbolConstructor {
-        readonly asyncIterator: symbol;
-    }
-
-    var showOpenFilePicker: (options?: OpenFilePickerOptions) => Promise<FileSystemFileHandle[]>;
-    var showDirectoryPicker: (options?: OpenDirectoryPickerOptions) => Promise<FileSystemDirectoryHandle>;
-    var cordova: CordovaPlugin | undefined;
+interface FileSystemDirectoryHandleLike extends FileSystemDirectoryHandle {
+    values(): AsyncIterator<FileSystemHandle>;
 }
 
 interface OpenFilePickerOptions {
@@ -61,10 +43,6 @@ interface AsyncIterator<T, TReturn = any, TNext = any> {
     return?(value?: TReturn | PromiseLike<TReturn>): Promise<IteratorResult<T, TReturn>>;
 
     throw?(e?: any): Promise<IteratorResult<T, TReturn>>;
-}
-
-interface AsyncIterableIterator<T, TReturn = any, TNext = any> extends AsyncIterator<T, TReturn, TNext> {
-    [Symbol.asyncIterator](): AsyncIterableIterator<T, TReturn, TNext>;
 }
 
 type IteratorResult<T, TReturn = any> = IteratorYieldResult<T> | IteratorReturnResult<TReturn>;
@@ -484,7 +462,8 @@ const IOS_DEFAULT_TIMEOUT: number = 2000;
 const WINDOWS_DEFAULT_TIMEOUT: number = 750;
 const MACOS_DEFAULT_TIMEOUT: number = 750;
 const DEFAULT_TIMEOUT: number = 750;
-const NAVIGATOR: Navigator | undefined = globalThis.navigator;
+const GLOBAL: GlobalLike = getGlobal();
+const NAVIGATOR: Navigator | undefined = GLOBAL.navigator;
 let CLEANUP_INPUT_ELEMENT: null | (() => void) = null;
 
 function createTypeGuard<T>(tag: string): (value: unknown) => value is T {
@@ -529,7 +508,7 @@ function getDefaultTimeout(): number {
 
 function isDocumentHidden(): boolean {
     const top: WindowProxy = getTopmostWindow();
-    const topDocument: Document = top.document;
+    const topDocument: DocumentLike = top.document as DocumentLike;
 
     if (topDocument.visibilityState === 'hidden') return true;
     if (topDocument.webkitVisibilityState === 'hidden') return true;
@@ -544,7 +523,7 @@ function isDocumentHidden(): boolean {
     return true;
 }
 
-function dispatchClickEvent(element: HTMLElement, view: WindowProxy = globalThis as unknown as WindowProxy): void {
+function dispatchClickEvent(element: HTMLElement, view: WindowProxy = GLOBAL as unknown as WindowProxy): void {
     let fake: MouseEvent;
 
     try {
@@ -555,7 +534,7 @@ function dispatchClickEvent(element: HTMLElement, view: WindowProxy = globalThis
         });
     } catch (_: unknown) {
         // ES5 or Browsers in the ES5~ES6 transition period
-        fake = globalThis.document.createEvent('MouseEvents');
+        fake = (GLOBAL.document as Document).createEvent('MouseEvents');
 
         fake.initMouseEvent('click', true, true, view, 0, 0, 0, 0, 0, false, false, false, false, 0, null);
     }
@@ -587,11 +566,15 @@ function restoreFocus(): boolean {
 
     if (hasFocus(topDocument)) return true;
 
-    if (topDocument.body.tabIndex < 0) topDocument.body.tabIndex = -1;
+    const hadBodyTabIndex: boolean = topDocument.body.hasAttribute('tabindex');
+
+    if (!hadBodyTabIndex) topDocument.body.setAttribute('tabindex', '-1');
 
     focus(topDocument.body);
 
     if (hasFocus(topDocument)) return true;
+
+    if (!hadBodyTabIndex) topDocument.body.removeAttribute('tabindex');
 
     let input: HTMLInputElement | undefined = undefined;
 
@@ -639,7 +622,7 @@ function resolveFocusEventConfig(): FocusEventConfig {
     const top: WindowProxy = getTopmostWindow();
     const topDocument: Document = top.document;
 
-    if (typeof globalThis.cordova !== 'undefined') {
+    if (typeof GLOBAL.cordova !== 'undefined') {
         return {
             focus: {
                 target: topDocument,
@@ -674,7 +657,7 @@ function resolveFocusEventConfig(): FocusEventConfig {
                 visibilitychange: {}
             }
         }
-    } else if (typeof globalThis.document.addEventListener === 'function') {
+    } else if (typeof (GLOBAL.document as Document).addEventListener === 'function') {
         return {
             focus: {
                 target: top,
@@ -715,12 +698,12 @@ function openURL(tried: number, url: string, timeout: number): Promise<void> {
     let iframe: HTMLIFrameElement | undefined = undefined;
 
     function open(): void {
-        if (typeof globalThis.cordova !== 'undefined') {
-            if (typeof globalThis.cordova.InAppBrowser !== 'undefined') {
+        if (typeof GLOBAL.cordova !== 'undefined' && GLOBAL.cordova !== null) {
+            if (typeof GLOBAL.cordova.InAppBrowser !== 'undefined') {
                 // required `cordova plugin add cordova-plugin-inappbrowser`
-                globalThis.cordova.InAppBrowser.open(url, '_system');
-            } else {
-                globalThis.open(url, '_system');
+                GLOBAL.cordova.InAppBrowser.open(url, '_system');
+            } else if (typeof GLOBAL.open === 'function') {
+                GLOBAL.open(url, '_system');
             }
 
             return;
@@ -751,7 +734,7 @@ function openURL(tried: number, url: string, timeout: number): Promise<void> {
             iframe.src = url;
             topDocument.body.appendChild(iframe);
 
-            globalThis.setTimeout(function (): void {
+            setTimeout(function (): void {
                 if (typeof iframe !== 'undefined') {
                     try {
                         topDocument.body.removeChild(iframe);
@@ -769,7 +752,7 @@ function openURL(tried: number, url: string, timeout: number): Promise<void> {
         // Pause here when DevTools is open — focus/blur detection is unreliable while debugging
         debugger;
 
-        let timeoutId: ReturnType<typeof globalThis.setTimeout> | undefined;
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
         let resolved: boolean = false;
 
         function cleanup(): void {
@@ -819,7 +802,7 @@ function openURL(tried: number, url: string, timeout: number): Promise<void> {
                 timeoutId = undefined;
             }
 
-            if (typeof config.blur.target !== 'undefined' && typeof config.blur.type !== 'undefined') EventKit.remove(config.blur.target, config.blur.type, onfocus);
+            if (typeof config.blur.target !== 'undefined' && typeof config.blur.type !== 'undefined') EventKit.remove(config.blur.target, config.blur.type, onblur);
             if (typeof config.focus.target !== 'undefined' && typeof config.focus.type !== 'undefined') EventKit.add(config.focus.target, config.focus.type, onfocus);
         }
 
@@ -832,7 +815,7 @@ function openURL(tried: number, url: string, timeout: number): Promise<void> {
             else onfocus();
         }
 
-        timeoutId = globalThis.setTimeout(function (): void {
+        timeoutId = setTimeout(function (): void {
             done(false);
         }, timeout);
 
@@ -1131,6 +1114,21 @@ function isPartnerAppOnly(): boolean {
     return /weibo.*weibo__[\d.]+/i.test(PlatformKit.userAgent);
 }
 
+// `ms-settings:` needs Windows 10. `PlatformKit.os.version` mixes marketing names with
+// numbers, and `compareVersion` cannot rank the names — `'95'` and `'98'` parse as numbers
+// larger than 10, while `'XP'` and `'NT 4.0'` parse as NaN. Both would otherwise pass.
+function canOpenWindowsSetting(version: string): boolean {
+    if (version.length === 0) return false;
+
+    // Non-numeric marketing names — XP, Vista, ME, RT, NT x.x, server 20xx — all predate 10
+    if (/^\d/.test(version) === false) return false;
+
+    // Numeric names that are not kernel versions
+    if (version === '95' || version === '98' || version === '2000') return false;
+
+    return PlatformKit.compareVersion(version, '10') >= 0;
+}
+
 function canOpenSetting(): boolean {
     const os: OS = PlatformKit.os.name;
     const version: string = PlatformKit.os.version;
@@ -1139,7 +1137,7 @@ function canOpenSetting(): boolean {
         os === 'unknown'
         || (os === 'android' && !canOpenIntent())
         || os === 'ios'
-        || (os === 'windows' && (version === 'Vista' || version === 'XP' || version === '2000' || version === 'NT 4.0' || version === 'NT 3.11' || version === 'ME' || PlatformKit.compareVersion(version, '10') < 0))
+        || (os === 'windows' && !canOpenWindowsSetting(version))
         || (os === 'macos' && PlatformKit.compareVersion(version, '10.10') < 0)
     );
 }
@@ -1173,7 +1171,7 @@ function parseIntentURL(intent: string): IntentInfo {
         let fallback: string = extras['S.browser_fallback_url'];
 
         try {
-            fallback = globalThis.decodeURIComponent(fallback);
+            fallback = decodeURIComponent(fallback);
         } catch (_: unknown) {
         }
 
@@ -1195,8 +1193,8 @@ function createIntentURL(scheme: string, packageName?: string, fallback?: string
     intent += '#Intent;scheme=' + prefix + ';' + 'action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;';
 
     if (typeof packageName !== 'undefined') intent += 'package=' + packageName + ';';
-    if (typeof fallback !== 'undefined' && typeof fallback === 'string') intent += 'S.browser_fallback_url=' + globalThis.encodeURIComponent(fallback) + ';';
-    else if (typeof packageName !== 'undefined') intent += 'S.browser_fallback_url=' + globalThis.encodeURIComponent(createAppStoreURL(packageName, 'android')!) + ';';
+    if (typeof fallback !== 'undefined' && typeof fallback === 'string') intent += 'S.browser_fallback_url=' + encodeURIComponent(fallback) + ';';
+    else if (typeof packageName !== 'undefined') intent += 'S.browser_fallback_url=' + encodeURIComponent(createAppStoreURL(packageName, 'android')!) + ';';
 
     return intent + 'end';
 }
@@ -1232,7 +1230,7 @@ function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>): string {
 }
 
 function escapeURIComponentString(value: string): string {
-    return globalThis.encodeURIComponent(value)
+    return encodeURIComponent(value)
         .replace(/[!'()*]/g, function (char: string): string {
             return '%' + char.charCodeAt(0).toString(16);
         });
@@ -1312,11 +1310,11 @@ function isUserActivationActive(): boolean {
 }
 
 function canShowDirectoryPicker(): boolean {
-    return typeof globalThis.showDirectoryPicker === 'function';
+    return typeof GLOBAL.showDirectoryPicker === 'function';
 }
 
 function canShowOpenFilePicker(): boolean {
-    return typeof globalThis.showOpenFilePicker === 'function';
+    return typeof GLOBAL.showOpenFilePicker === 'function';
 }
 
 function isFileSystemFileHandle(handle: FileSystemHandle): handle is FileSystemFileHandle {
@@ -1401,7 +1399,7 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
         }
 
         function onfocus(): void {
-            globalThis.setTimeout(function (): void {
+            setTimeout(function (): void {
                 if (module.value.length > 0) done(true);
                 else done(false);
             }, 1000);
@@ -1429,7 +1427,7 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
             module.onclick = function (): void {
                 if (typeof config.focus.target !== 'undefined' && typeof config.focus.type !== 'undefined') EventKit.add(config.focus.target, config.focus.type, onfocus);
                 if (typeof config.visibilitychange.target !== 'undefined' && typeof config.visibilitychange.type !== 'undefined') EventKit.add(config.visibilitychange.target, config.visibilitychange.type, onvisibilitychange);
-                globalThis.setTimeout(function (): void {
+                setTimeout(function (): void {
                     EventKit.add(topDocument, 'click', onclick);
                 }, 100);
 
@@ -1462,7 +1460,7 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
 
 function walk(directory: FileSystemDirectoryHandle, basePath: string = ''): Promise<File[]> {
     return new Promise(function (resolve: (files: File[]) => void, reject: (reason?: any) => void): void {
-        const iterator: AsyncIterableIterator<FileSystemHandle> = directory.values();
+        const iterator: AsyncIterator<FileSystemHandle> = (directory as FileSystemDirectoryHandleLike).values();
         const handles: FileSystemHandle[] = [];
 
         function collectNext(): void {
@@ -1573,7 +1571,12 @@ const LaunchKit: LaunchKitInstance = {
                 } else {
                     tried[index] = '[function fallback]';
 
-                    url();
+                    try {
+                        url();
+                    } catch (_: unknown) {
+                        return openURLSequential(index + 1);
+                    }
+
                     resolve(by);
                 }
             }
@@ -1753,7 +1756,7 @@ const LaunchKit: LaunchKitInstance = {
                 if (typeof options.id !== 'undefined') option.id = options.id;
                 if (typeof options.startIn !== 'undefined') option.startIn = options.startIn;
 
-                module = globalThis.showDirectoryPicker(option);
+                module = (GLOBAL.showDirectoryPicker as (options?: unknown) => Promise<FileSystemDirectoryHandle>)(option);
             } else {
                 const input: HTMLInputElement = createHiddenElement('input');
 
@@ -1793,7 +1796,7 @@ const LaunchKit: LaunchKitInstance = {
                     }
                 }
 
-                module = globalThis.showOpenFilePicker(option);
+                module = (GLOBAL.showOpenFilePicker as (options?: unknown) => Promise<FileSystemFileHandle[]>)(option);
             } else {
                 const input: HTMLInputElement = createHiddenElement('input');
 

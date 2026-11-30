@@ -2,6 +2,8 @@
 ![bundle size](https://img.shields.io/bundlephobia/minzip/web-launch-kit)
 ![types](https://img.shields.io/npm/types/web-launch-kit)
 
+*English · [한국어](./README.ko.md)*
+
 # web-launch-kit
 
 A TypeScript library for launching **external apps** and **communication intents**
@@ -36,6 +38,61 @@ The bundle is self-contained (OS/locale detection is inlined) — no peer script
 `AppOpenedBy` is one of: `"scheme"`, `"universal"`, `"intent"`, `"fallback"`, `"store"`.
 
 ---
+
+## ESM
+
+```js
+import LaunchKit from 'web-launch-kit'
+
+await LaunchKit.telephone({ to: '+821012345678' })
+```
+
+## CommonJS
+
+The bundle is built with `exports: "named"`, so the singleton lives under `.default`:
+
+```js
+const { default: LaunchKit } = require('web-launch-kit')
+
+LaunchKit.telephone({ to: '+821012345678' })
+```
+
+## UMD (browser `<script>`)
+
+The global `LaunchKit` is a namespace object; the singleton is `LaunchKit.default`.
+`SettingType` is also reachable as `LaunchKit.SettingType`.
+
+```html
+<script src="https://unpkg.com/web-launch-kit/dist/launch-kit.umd.min.js"></script>
+<script>
+    document.querySelector('#call').addEventListener('click', function () {
+        window.LaunchKit.default.telephone({to: '+821012345678'})
+    })
+</script>
+```
+
+## TypeScript
+
+The singleton shape is exported as `LaunchKitInstance`, and every option object has a
+named type: `AppOpenOptions`, `AndroidAppInfo`, `IOSAppInfo`, `WindowsAppInfo`,
+`MacOSAppInfo`, `TelephoneOptions`, `MessageOptions`, `MailOptions`, `MapOptions`,
+`FilepickerOptions`. `SettingType` is a value export; `AppOpenedBy` is a type.
+
+```ts
+import LaunchKit, {
+  SettingType,
+  type AppOpenOptions,
+  type AppOpenedBy,
+} from 'web-launch-kit'
+
+const options: AppOpenOptions = {
+  ios: { universal: 'https://example.com/profile/42', bundleId: 'com.example.myapp' },
+}
+
+const openedBy: AppOpenedBy = await LaunchKit.app(options)
+
+if (LaunchKit.utils.canOpenSetting) await LaunchKit.setting(SettingType.Network)
+```
 
 ## Launching an app
 
@@ -215,21 +272,6 @@ if (LaunchKit.utils.canOpenSetting) {
 }
 ```
 
-## CommonJS / UMD
-
-The bundle is built with `exports: "named"`, so the singleton lives under `.default`:
-
-```js
-const { default: LaunchKit } = require('web-launch-kit')
-```
-
-```html
-<script src="https://unpkg.com/web-launch-kit/dist/launch-kit.umd.min.js"></script>
-<script>
-    window.LaunchKit.default.telephone({ to: '+821012345678' })
-</script>
-```
-
 ---
 
 ## Notes
@@ -240,8 +282,8 @@ const { default: LaunchKit } = require('web-launch-kit')
 - **`app()` resolves with the route, not a guarantee of launch.** Detection relies on
   focus/visibility heuristics with per-OS timeouts; a resolved `AppOpenedBy` means that
   candidate was attempted and the page appeared to background, not a hard confirmation.
-- **`utils.getTrackId` / `getProductId` are async**; the named `getTrackId` / `getProductId`
-  exports are synchronous (blocking XHR) and intended for internal/legacy use.
+- **`utils.getTrackId` / `getProductId` are async** and safe to call ahead of time —
+  resolving an id before the gesture keeps `app()` from looking it up inline.
 - **Store-id lookups depend on remote APIs** (iTunes Lookup, Microsoft display catalog)
   and are cached for one hour; failures resolve to `undefined` rather than throwing.
 - **In-app browsers are gated per candidate.** Inside webviews that block launches
@@ -251,3 +293,7 @@ const { default: LaunchKit } = require('web-launch-kit')
   (the only routes that work there). Whitelisted partner apps opt back in with
   `assumeAllowedInApp: true`.
 - **`map()` uses the per-OS timeout** for each candidate.
+
+## Browser support
+
+Runs down to **IE 9**.
