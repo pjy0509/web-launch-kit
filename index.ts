@@ -106,6 +106,7 @@ export declare interface AppInfo {
 export declare interface AndroidAppInfo extends AppInfo {
     intent?: URLCandidate;
     packageName?: string;
+    allowIntent?: boolean;
     assumeAllowedInApp?: boolean;
 }
 
@@ -977,6 +978,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
     // android
     let intent: string | undefined;
     let packageName: string | undefined;
+    let allowIntent: boolean = true;
 
     // ios & macos
     let bundleId: string | undefined;
@@ -993,6 +995,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
         case 'android':
             if (typeof option.android === 'undefined') return [[], 0];
 
+            allowIntent = option.android.allowIntent !== false;
             intent = stripURL(option.android.intent);
             scheme = stripURL(option.android.scheme);
             fallback = stripURL(option.android.fallback);
@@ -1013,13 +1016,13 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             }
 
             // scheme / packageName / fallback ⭢ intent
-            if (typeof scheme !== 'undefined' && typeof intent === 'undefined') intent = createIntentURL(scheme, packageName, fallback);
+            if (allowIntent && typeof scheme !== 'undefined' && typeof intent === 'undefined') intent = createIntentURL(scheme, packageName, fallback);
 
             // default android timeout
             if (typeof timeout === 'undefined') timeout = ANDROID_DEFAULT_TIMEOUT;
 
             // intent ⭢ scheme ⭢ fallback ⭢ app store ⭢ web store
-            if (typeof intent !== 'undefined' && canOpenIntent()) resolved.push(['intent', intent]);
+            if (allowIntent && typeof intent !== 'undefined' && canOpenIntent()) resolved.push(['intent', intent]);
             if (typeof scheme !== 'undefined' && allowScheme) resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof packageName !== 'undefined') {

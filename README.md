@@ -120,10 +120,10 @@ flowchart TD
         A1{"intent given, but scheme /<br/>packageName / fallback missing?"}
         A1 -->|yes| A2["parseIntentURL:<br/>derive scheme · packageName · fallback"]
         A1 -->|no| A3
-        A2 --> A3{"scheme given, but intent missing?"}
+        A2 --> A3{"allowIntent, and scheme given<br/>but intent missing?"}
         A3 -->|yes| A4["createIntentURL:<br/>scheme + packageName + fallback"]
         A3 -->|no| A5
-        A4 --> A5["Priority list:<br/>intent (if canOpenIntent) ⭢ scheme (if canOpenScheme)<br/>⭢ fallback ⭢ app store (if canOpenScheme) ⭢ web store"]
+        A4 --> A5["Priority list:<br/>intent (if allowIntent and canOpenIntent) ⭢ scheme (if canOpenScheme)<br/>⭢ fallback ⭢ app store (if canOpenScheme) ⭢ web store"]
     end
 
     subgraph IOS["ios · resolveOptions"]
@@ -203,8 +203,8 @@ const openedBy = await LaunchKit.app({
 console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store"
 ```
 
-Per-platform fields: Android accepts `intent` / `scheme` / `packageName` / `fallback`
-(scheme ⇄ intent are derived from each other); iOS accepts `universal` / `scheme` /
+Per-platform fields: Android accepts `intent` / `scheme` / `packageName` / `fallback` /
+`allowIntent` (scheme ⇄ intent are derived from each other); iOS accepts `universal` / `scheme` /
 `bundleId` / `trackId`; Windows accepts `scheme` / `packageFamilyName` / `productId`;
 macOS accepts `scheme` / `bundleId` / `trackId`. All accept `fallback`, `timeout`,
 `allowAppStore`, `allowWebStore`. 
@@ -216,7 +216,7 @@ UI — there is otherwise nothing on screen for the length of the timeout.
 await LaunchKit.app({
   android: { scheme: 'myapp://profile/42', packageName: 'com.example.myapp', allowWebStore: true },
   onAttempt({ by, index, total }) {
-    setStatus(by === 'store' ? '스토어로 이동합니다' : '앱을 여는 중… (' + (index + 1) + '/' + total + ')')
+    setStatus(by === 'store' ? 'Go to the store' : 'Opening the app… (' + (index + 1) + '/' + total + ')')
   },
 })
 ```
@@ -338,6 +338,14 @@ if (LaunchKit.utils.canOpenSetting) {
   burning their timeouts, so the chain falls straight through to `fallback` / web store
   (the only routes that work there). Whitelisted partner apps opt back in with
   `assumeAllowedInApp: true`.
+- **`allowIntent: false` drops the Android `intent://` route.** A derived `intent://` carries
+  `S.browser_fallback_url` — your `fallback` when you gave a URL, otherwise the store when a
+  `packageName` is present — so the browser handles that hop itself during the first attempt.
+  That is the fastest route to the store for a user without the app, but it also means the
+  first attempt always lands somewhere, and the plain scheme behind it never runs. Set
+  `allowIntent: false` to skip the route entirely and let the chain decide the order: scheme,
+  then `fallback`, then the store you allowed. An explicit `intent` is gated too, though the
+  scheme, `packageName` and `fallback` parsed out of it are still used.
 - **`map()` uses the per-OS timeout** for each candidate, and resolves with the route that
   worked just like `app()`.
 - **Web fallbacks resolve on navigation.** A `fallback` or web-store candidate replaces the
