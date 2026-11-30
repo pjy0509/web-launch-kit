@@ -1,6 +1,6 @@
 {
   "name": "web-launch-kit",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "TypeScript library for launching external apps and communication intents from the web — deep links / custom schemes, tel, sms, mailto, maps, a file picker, and system-settings deep links, with graceful store/web fallbacks.",
   "author": "Park Jungyoung <qkrwnss0509@gmail.com> (https://github.com/pjy0509)",
   "type": "module",

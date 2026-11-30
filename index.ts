@@ -101,6 +101,8 @@ export declare interface AppInfo {
     timeout?: number;
     allowAppStore?: boolean;
     allowWebStore?: boolean;
+    language?: string;
+    country?: string;
 }
 
 export declare interface AndroidAppInfo extends AppInfo {
@@ -1006,6 +1008,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
     let allowScheme: boolean;
     let assumeAllowedInApp: boolean;
     let timeout: number | undefined;
+    let language: string | undefined;
+    let country: string | undefined;
 
     // android
     let intent: string | undefined;
@@ -1037,6 +1041,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             allowWebStore = option.android.allowWebStore;
             allowScheme = canOpenScheme(assumeAllowedInApp);
             timeout = option.android.timeout;
+            language = option.android.language;
+            country = option.android.country;
 
             // intent ⭢ scheme / packageName / fallback
             if (typeof intent !== 'undefined' && (typeof scheme === 'undefined' || typeof packageName === 'undefined' || typeof fallback === 'undefined')) {
@@ -1059,7 +1065,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof packageName !== 'undefined') {
                 if (allowAppStore && allowScheme) resolved.push(['store', createAppStoreURL(packageName, os)]);
-                if (allowWebStore) resolved.push(['store', createWebStoreURL(packageName, os)]);
+                if (allowWebStore) resolved.push(['store', createWebStoreURL(packageName, os, language, country)]);
             }
 
             return [resolved, timeout];
@@ -1076,6 +1082,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             allowWebStore = option.ios.allowWebStore;
             allowScheme = canOpenScheme(assumeAllowedInApp);
             timeout = option.ios.timeout;
+            language = option.ios.language;
+            country = option.ios.country;
 
             // bundle id ⭢ track id
             if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined') trackId = getTrackId(bundleId);
@@ -1089,7 +1097,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof trackId !== 'undefined') {
                 if (allowAppStore && allowScheme) resolved.push(['store', createAppStoreURL(trackId, os)]);
-                if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os)]);
+                if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os, language, country)]);
             }
 
             return [resolved, timeout];
@@ -1103,6 +1111,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             allowAppStore = option.windows.allowAppStore;
             allowWebStore = option.windows.allowWebStore;
             timeout = option.windows.timeout;
+            language = option.windows.language;
+            country = option.windows.country;
 
             // package family name ⭢ product id
             if (typeof packageFamilyName !== 'undefined' && typeof productId === 'undefined') productId = getProductId(packageFamilyName);
@@ -1115,7 +1125,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof productId !== 'undefined') {
                 if (allowAppStore) resolved.push(['store', createAppStoreURL(productId, os)]);
-                if (allowWebStore) resolved.push(['store', createWebStoreURL(productId, os)]);
+                if (allowWebStore) resolved.push(['store', createWebStoreURL(productId, os, language, country)]);
             }
 
             return [resolved, timeout];
@@ -1129,6 +1139,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             allowAppStore = option.macos.allowAppStore;
             allowWebStore = option.macos.allowWebStore;
             timeout = option.macos.timeout;
+            language = option.macos.language;
+            country = option.macos.country;
 
             // bundle id ⭢ track id
             if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined') trackId = getTrackId(bundleId);
@@ -1141,7 +1153,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof trackId !== 'undefined') {
                 if (allowAppStore) resolved.push(['store', createAppStoreURL(trackId, os)]);
-                if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os)]);
+                if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os, language, country)]);
             }
 
             return [resolved, timeout];
@@ -1420,19 +1432,74 @@ function createAppStoreURL(id: string, os: Exclude<OS, 'unknown'>): string {
     }
 }
 
-function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>): string {
+function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>, language?: string, country?: string): string {
+    const resolved: string | undefined = resolveCountry(language, country);
+    const countryPath: string = typeof resolved !== 'undefined' ? resolved.toLowerCase() + '/' : '';
+    let url: string;
+
     switch (os) {
         case 'android':
-            return 'https://play.google.com/store/apps/details?id=' + id;
+            url = 'https://play.google.com/store/apps/details?id=' + id;
+
+            if (typeof language !== 'undefined') url = appendURLParameter(url, 'hl=' + escapeURIComponentString(language));
+            if (typeof resolved !== 'undefined') url = appendURLParameter(url, 'gl=' + resolved);
+            break;
         case 'ios':
-            return 'https://itunes.apple.com/app/id' + id + '?mt=8';
+            url = 'https://itunes.apple.com/' + countryPath + 'app/id' + id + '?mt=8';
+
+            if (typeof language !== 'undefined') url = appendURLParameter(url, 'l=' + escapeURIComponentString(language));
+            break;
         case 'windows':
-            return 'https://apps.microsoft.com/detail/' + id;
+            url = 'https://apps.microsoft.com/detail/' + id;
+
+            if (typeof language !== 'undefined') url = appendURLParameter(url, 'hl=' + escapeURIComponentString(language));
+            if (typeof resolved !== 'undefined') url = appendURLParameter(url, 'gl=' + resolved);
+            break;
         case 'macos':
-            return 'https://apps.apple.com/app/id' + id + '?mt=12';
+            url = 'https://apps.apple.com/' + countryPath + 'app/id' + id + '?mt=12';
+
+            if (typeof language !== 'undefined') url = appendURLParameter(url, 'l=' + escapeURIComponentString(language));
+            break;
         default:
             return os satisfies never;
     }
+
+    return url;
+}
+
+function extractRegion(tag: string): string | undefined {
+    const parts: string[] = tag.replace(/_/g, '-').split('-');
+
+    for (let i: number = 1; i < parts.length; i++) {
+        if (/^[A-Za-z]{2}$/.test(parts[i])) return parts[i].toUpperCase();
+        if (/^\d{3}$/.test(parts[i])) return parts[i];
+    }
+
+    return undefined;
+}
+
+function resolveCountry(language?: string, country?: string): string | undefined {
+    if (typeof country !== 'undefined') return country.toUpperCase();
+    if (typeof language === 'undefined') return undefined;
+
+    const region: string | undefined = extractRegion(language);
+
+    if (typeof region !== 'undefined') return region;
+
+    if (typeof Intl !== 'undefined' && typeof (Intl as any).Locale === 'function') {
+        try {
+            const locale: any = new (Intl as any).Locale(language);
+
+            if (typeof locale.maximize === 'function') {
+                const maximized: any = locale.maximize();
+
+                if (typeof maximized !== 'undefined' && maximized !== null && typeof maximized.region === 'string') return maximized.region.toUpperCase();
+            }
+        } catch (_: unknown) {
+        }
+    }
+
+    return undefined;
 }
 
 function appendURLParameter(url: string, parameter: string): string {

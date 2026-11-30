@@ -90,13 +90,13 @@ named type: `AppOpenOptions`, `AndroidAppInfo`, `IOSAppInfo`, `WindowsAppInfo`,
 
 ```ts
 import LaunchKit, {
-  SettingType,
-  type AppOpenOptions,
-  type AppOpenedBy,
+    SettingType,
+    type AppOpenOptions,
+    type AppOpenedBy,
 } from 'web-launch-kit'
 
 const options: AppOpenOptions = {
-  ios: { universal: 'https://example.com/profile/42', bundleId: 'com.example.myapp' },
+    ios: { universal: 'https://example.com/profile/42', bundleId: 'com.example.myapp' },
 }
 
 const openedBy: AppOpenedBy = await LaunchKit.app(options)
@@ -149,6 +149,18 @@ flowchart TD
         M2 --> M3["Priority list:<br/>scheme ⭢ fallback<br/>⭢ app store ⭢ web store (by trackId)"]
     end
 
+    subgraph LOC["web store · createWebStoreURL"]
+        L1{"country given?"}
+        L1 -->|yes| L3["Play · MS Store: hl / gl parameters<br/>App Store: /country/ path + l parameter"]
+        L1 -->|no| L2["Derive from language:<br/>region subtag ⭢ Intl.Locale.maximize()<br/>⭢ omit (store geolocation)"]
+        L2 --> L3
+    end
+
+    A5 -.->|"web store"| L1
+    I3 -.->|"web store"| L1
+    W3 -.->|"web store"| L1
+    M3 -.->|"web store"| L1
+
     AND --> P
     IOS --> P
     WIN --> P
@@ -193,6 +205,8 @@ const openedBy = await LaunchKit.app({
     packageName: 'com.example.myapp',
     allowAppStore: true,
     allowWebStore: true,
+    language: 'ko', // web-store UI language
+    country: 'KR',  // omit to derive from language (region subtag → Intl.Locale.maximize())
   },
   ios: {
     universal: 'https://example.com/profile/42',
@@ -209,7 +223,17 @@ Per-platform fields: Android accepts `intent` / `scheme` / `packageName` / `fall
 `allowIntent` (scheme ⇄ intent are derived from each other); iOS accepts `universal` / `scheme` /
 `bundleId` / `trackId`; Windows accepts `scheme` / `packageFamilyName` / `productId`;
 macOS accepts `scheme` / `bundleId` / `trackId`. All accept `fallback`, `timeout`,
-`allowAppStore`, `allowWebStore`. 
+`allowAppStore`, `allowWebStore`, `language`, `country`.
+
+`language` / `country` localize the **web-store** candidate only — `hl` / `gl` on
+Google Play and the Microsoft Store, a country path segment plus `l` on the App
+Store. When `country` is omitted it is derived from `language`: a region subtag
+wins (`ko-KR` → `KR`), then `Intl.Locale.maximize()` where the runtime supports
+it. When neither yields a region, the country is simply dropped and the store
+falls back to its own geolocation — a wrong country can land on an
+"not available in your region" page, so omission is the safe default. Native
+app-store schemes (`market://`, `itms-apps://`, …) are untouched; the OS renders
+those in the device locale.
 
 `onAttempt` fires synchronously before each candidate, which is where you drive the waiting
 UI — there is otherwise nothing on screen for the length of the timeout.

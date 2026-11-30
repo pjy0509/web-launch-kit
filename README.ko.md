@@ -88,13 +88,13 @@ LaunchKit.telephone({ to: '+821012345678' })
 
 ```ts
 import LaunchKit, {
-  SettingType,
-  type AppOpenOptions,
-  type AppOpenedBy,
+    SettingType,
+    type AppOpenOptions,
+    type AppOpenedBy,
 } from 'web-launch-kit'
 
 const options: AppOpenOptions = {
-  ios: { universal: 'https://example.com/profile/42', bundleId: 'com.example.myapp' },
+    ios: { universal: 'https://example.com/profile/42', bundleId: 'com.example.myapp' },
 }
 
 const openedBy: AppOpenedBy = await LaunchKit.app(options)
@@ -147,6 +147,18 @@ flowchart TD
         M2 --> M3["Priority list:<br/>scheme ⭢ fallback<br/>⭢ app store ⭢ web store (by trackId)"]
     end
 
+    subgraph LOC["web store · createWebStoreURL"]
+        L1{"country given?"}
+        L1 -->|yes| L3["Play · MS Store: hl / gl parameters<br/>App Store: /country/ path + l parameter"]
+        L1 -->|no| L2["Derive from language:<br/>region subtag ⭢ Intl.Locale.maximize()<br/>⭢ omit (store geolocation)"]
+        L2 --> L3
+    end
+
+    A5 -.->|"web store"| L1
+    I3 -.->|"web store"| L1
+    W3 -.->|"web store"| L1
+    M3 -.->|"web store"| L1
+
     AND --> P
     IOS --> P
     WIN --> P
@@ -191,6 +203,8 @@ const openedBy = await LaunchKit.app({
     packageName: 'com.example.myapp',
     allowAppStore: true,
     allowWebStore: true,
+    language: 'ko', // 웹스토어 UI 언어
+    country: 'KR',  // 생략하면 language 에서 유도됩니다 (region 서브태그 → Intl.Locale.maximize())
   },
   ios: {
     universal: 'https://example.com/profile/42',
@@ -206,7 +220,17 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 플랫폼별 필드: 안드로이드는 `intent` / `scheme` / `packageName` / `fallback` /
 `allowIntent`(scheme ⇄ intent는 서로에게서 유도됩니다), iOS는 `universal` / `scheme` / `bundleId` / `trackId`, Windows는
 `scheme` / `packageFamilyName` / `productId`, macOS는 `scheme` / `bundleId` / `trackId`를
-받습니다. 모두 `fallback`, `timeout`, `allowAppStore`, `allowWebStore`를 함께 받습니다.
+받습니다. 모두 `fallback`, `timeout`, `allowAppStore`, `allowWebStore`, `language`,
+`country`를 함께 받습니다.
+
+`language` / `country`는 **웹스토어** 후보에만 적용됩니다 — Google Play와 Microsoft
+Store에서는 `hl` / `gl` 파라미터, App Store에서는 국가 경로 세그먼트와 `l` 파라미터로
+반영됩니다. `country`를 생략하면 `language`에서 유도합니다. region 서브태그가 우선하고
+(`ko-KR` → `KR`), 없으면 런타임이 지원하는 환경에서 `Intl.Locale.maximize()`를
+사용합니다. 둘 다 실패하면 국가를 붙이지 않고 스토어의 자체 위치 추정에 맡깁니다 —
+잘못된 국가는 "이 지역에서 사용할 수 없음" 페이지로 이어질 수 있어 생략이 안전한
+기본값입니다. 네이티브 앱스토어 스킴(`market://`, `itms-apps://` 등)은 건드리지
+않습니다. OS가 기기 로케일로 알아서 렌더링합니다.
 
 `onAttempt`는 각 후보 시도 직전에 동기로 호출됩니다. 대기 UI를 여기서 그리세요 — 그러지
 않으면 타임아웃 동안 화면에 아무 변화가 없습니다.
