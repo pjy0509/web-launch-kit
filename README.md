@@ -31,12 +31,19 @@ The bundle is self-contained (OS/locale detection is inlined) — no peer script
 | `LaunchKit.telephone(options?)` | `Promise<void>` | Open the dialer (`tel:`) |
 | `LaunchKit.message(options?)` | `Promise<void>` | Open the SMS composer (`sms:`) |
 | `LaunchKit.mail(options?)` | `Promise<void>` | Open the mail composer (`mailto:`) |
-| `LaunchKit.map(options?)` | `Promise<void>` | Open a map by query, coordinate, or directions; native app per-OS with a Google Maps web fallback |
+| `LaunchKit.map(options?)` | `Promise<AppOpenedBy>` | Open a map by query, coordinate, or directions; native app per-OS with a Google Maps web fallback |
 | `LaunchKit.filepicker(options?)` | `Promise<File[]>` | Pick files or a directory (File System Access API, with input fallback) |
 | `LaunchKit.setting(type?)` | `Promise<void>` | Open a system-settings pane where supported |
 | `LaunchKit.utils` | object | `canOpenIntent` / `canOpenUniversal` / `canOpenSetting` getters, plus async `getTrackId` / `getProductId` |
 
 `AppOpenedBy` is one of: `"scheme"`, `"universal"`, `"intent"`, `"fallback"`, `"store"`.
+
+`app()` and `map()` reject with a `LaunchError` — a real `Error` carrying two extra fields:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `code` | `"unsupported-os" \| "no-candidates" \| "all-failed"` | Why it failed |
+| `attempted` | `readonly LaunchAttempt[]` | `{ by, url, index, total }` for every candidate tried |
 
 ---
 
@@ -202,6 +209,21 @@ Per-platform fields: Android accepts `intent` / `scheme` / `packageName` / `fall
 macOS accepts `scheme` / `bundleId` / `trackId`. All accept `fallback`, `timeout`,
 `allowAppStore`, `allowWebStore`. 
 
+`onAttempt` fires synchronously before each candidate, which is where you drive the waiting
+UI — there is otherwise nothing on screen for the length of the timeout.
+
+```js
+await LaunchKit.app({
+  android: { scheme: 'myapp://profile/42', packageName: 'com.example.myapp', allowWebStore: true },
+  onAttempt({ by, index, total }) {
+    setStatus(by === 'store' ? '스토어로 이동합니다' : '앱을 여는 중… (' + (index + 1) + '/' + total + ')')
+  },
+})
+```
+
+A second call while one is still running returns the same promise, so a double tap cannot
+start a second chain that navigates over the first.
+
 Android and iOS additionally accept
 `assumeAllowedInApp` — declare it `true` only when your app is whitelisted by a
 partner-gated in-app browser (e.g. Weibo) so scheme / universal-link candidates are
@@ -235,6 +257,9 @@ const files = await LaunchKit.filepicker({ accept: ['image/*', '.pdf'], multiple
 // A directory (recursive; webkitRelativePath is populated)
 const tree = await LaunchKit.filepicker({ directory: true })
 ```
+
+Cancelling resolves with `[]`. Engines with a `cancel` event report it immediately; the rest
+are detected by regaining focus with an empty value, which takes a moment longer.
 
 ## Maps
 
@@ -301,8 +326,10 @@ if (LaunchKit.utils.canOpenSetting) {
 - **`app()` resolves with the route, not a guarantee of launch.** Detection relies on
   focus/visibility heuristics with per-OS timeouts; a resolved `AppOpenedBy` means that
   candidate was attempted and the page appeared to background, not a hard confirmation.
-- **`utils.getTrackId` / `getProductId` are async** and safe to call ahead of time —
-  resolving an id before the gesture keeps `app()` from looking it up inline.
+- **`utils.getTrackId` / `getProductId` are async** and cached for an hour, so calling one
+  during page setup keeps `app()` from resolving the id inline. `app()` must run inside a
+  user gesture, so when the id is missing it looks it up synchronously rather than awaiting
+  and losing user activation. Passing `trackId` / `productId` directly skips it entirely.
 - **Store-id lookups depend on remote APIs** (iTunes Lookup, Microsoft display catalog)
   and are cached for one hour; failures resolve to `undefined` rather than throwing.
 - **In-app browsers are gated per candidate.** Inside webviews that block launches
@@ -311,7 +338,11 @@ if (LaunchKit.utils.canOpenSetting) {
   burning their timeouts, so the chain falls straight through to `fallback` / web store
   (the only routes that work there). Whitelisted partner apps opt back in with
   `assumeAllowedInApp: true`.
-- **`map()` uses the per-OS timeout** for each candidate.
+- **`map()` uses the per-OS timeout** for each candidate, and resolves with the route that
+  worked just like `app()`.
+- **Web fallbacks resolve on navigation.** A `fallback` or web-store candidate replaces the
+  document, so there is no app switch to wait for — those resolve as soon as the navigation
+  is issued instead of risking a rejection after the move already succeeded.
 
 ## Browser support
 

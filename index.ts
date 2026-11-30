@@ -46,11 +46,24 @@ interface AsyncIterator<T, TReturn = any, TNext = any> {
 }
 
 type IteratorResult<T, TReturn = any> = IteratorYieldResult<T> | IteratorReturnResult<TReturn>;
-export declare type URLCandidate = URL | string;
-export declare type URLCandidateOrFallback = URLCandidate | (() => any);
-export declare type URLStringOrFallback = string | (() => any);
+declare type URLCandidate = URL | string;
+declare type URLCandidateOrFallback = URLCandidate | (() => any);
+declare type URLStringOrFallback = string | (() => any);
 export declare type OpenPickerStartIn = 'desktop' | 'documents' | 'downloads' | 'music' | 'pictures' | 'videos';
 export declare type AppOpenedBy = 'scheme' | 'universal' | 'intent' | 'fallback' | 'store';
+export declare type LaunchErrorCode = 'unsupported-os' | 'no-candidates' | 'all-failed';
+
+export declare interface LaunchAttempt {
+    readonly by: AppOpenedBy;
+    readonly url: string;
+    readonly index: number;
+    readonly total: number;
+}
+
+export declare interface LaunchError extends Error {
+    readonly code: LaunchErrorCode;
+    readonly attempted: readonly LaunchAttempt[];
+}
 
 export enum SettingType {
     General = 'general',
@@ -63,14 +76,6 @@ export enum SettingType {
     Language = 'language',
     Accounts = 'accounts',
     Storage = 'storage',
-}
-
-interface CordovaPlugin {
-    InAppBrowser?: CordovaInAppBrowser;
-}
-
-interface CordovaInAppBrowser {
-    open(url?: string | URL, target?: string, features?: string): WindowProxy | null;
 }
 
 interface EventConfig {
@@ -126,6 +131,7 @@ export declare interface AppOpenOptions {
     ios?: IOSAppInfo;
     windows?: WindowsAppInfo;
     macos?: MacOSAppInfo;
+    onAttempt?: (attempt: LaunchAttempt) => void;
 }
 
 export declare interface TelephoneOptions {
@@ -163,6 +169,7 @@ export declare interface MapOptions {
     };
     zoom?: number;
     fallback?: URLStringOrFallback;
+    onAttempt?: (attempt: LaunchAttempt) => void;
 }
 
 /**
@@ -335,6 +342,7 @@ export interface LaunchKitInstance {
      */
     app(options?: AppOpenOptions): Promise<AppOpenedBy>;
 
+
     /**
      * Opens the dialer with a `tel:` URL.
      *
@@ -398,7 +406,7 @@ export interface LaunchKitInstance {
      * await LaunchKit.map({ directions: { destination: 'Seoul Station', origin: [37.5665, 126.9780] } })
      * ```
      */
-    map(options?: MapOptions): Promise<void>;
+    map(options?: MapOptions): Promise<AppOpenedBy>;
 
     /**
      * Opens a file or directory picker and resolves with the chosen files.
@@ -487,6 +495,7 @@ const GLOBAL: GlobalLike = getGlobal();
 const NAVIGATOR: Navigator | undefined = GLOBAL.navigator;
 let CLEANUP_INPUT_ELEMENT: null | (() => void) = null;
 let DEBUG: boolean = false;
+let APP_IN_FLIGHT: Promise<AppOpenedBy> | null = null;
 
 function createTypeGuard<T>(tag: string): (value: unknown) => value is T {
     return function (value: unknown): value is T {
@@ -712,7 +721,7 @@ function resolveFocusEventConfig(): FocusEventConfig {
     }
 }
 
-function openURL(tried: number, url: string, timeout: number): Promise<void> {
+function openURL(tried: number, url: string, timeout: number, terminal: boolean = false): Promise<void> {
     const config: FocusEventConfig = resolveFocusEventConfig();
     const top: WindowProxy = getTopmostWindow();
     const topDocument: Document = top.document;
@@ -751,6 +760,10 @@ function openURL(tried: number, url: string, timeout: number): Promise<void> {
             }
         }
 
+        // The nudge iframe exists to poke custom schemes on engines that ignore a location
+        // change; a page navigation needs none, and would fetch the same URL twice.
+        if (terminal) return;
+
         try {
             iframe = createHiddenElement('iframe');
             iframe.src = url;
@@ -768,6 +781,17 @@ function openURL(tried: number, url: string, timeout: number): Promise<void> {
             return;
         } catch (_: unknown) {
         }
+    }
+
+    if (terminal) {
+        return new Promise<void>(function (resolve: () => void, reject: () => void): void {
+            try {
+                open();
+                resolve();
+            } catch (_: unknown) {
+                reject();
+            }
+        });
     }
 
     return new Promise<void>(function (resolve: () => void, reject: () => void): void {
@@ -854,11 +878,92 @@ function openURL(tried: number, url: string, timeout: number): Promise<void> {
     });
 }
 
+const FUNCTION_FALLBACK_LABEL: string = '[function fallback]';
+const CANCEL_DELAY: number = 1000;
+
+function createLaunchError(code: LaunchErrorCode, message: string, attempted: LaunchAttempt[]): LaunchError {
+    const error: LaunchError = new Error(message) as LaunchError;
+    const holder: Record<string, unknown> = error as unknown as Record<string, unknown>;
+
+    holder['code'] = code;
+    holder['attempted'] = attempted;
+
+    return error;
+}
+
+function isWebURL(url: string): boolean {
+    return /^https?:\/\//i.test(url);
+}
+
+function isTerminalCandidate(by: AppOpenedBy, url: string): boolean {
+    return (by === 'fallback' || by === 'store') && isWebURL(url);
+}
+
+function notifyAttempt(onAttempt: ((attempt: LaunchAttempt) => void) | undefined, attempt: LaunchAttempt): void {
+    if (typeof onAttempt !== 'function') return;
+
+    try {
+        onAttempt(attempt);
+    } catch (_: unknown) {
+    }
+}
+
+function describeAttempts(attempted: LaunchAttempt[]): string {
+    const routes: string[] = [];
+
+    for (let i: number = 0; i < attempted.length; i++) routes.push(attempted[i].by);
+
+    return ' ' + attempted.length + ' candidate(s) attempted (' + joining(routes, undefined, ' \u2b62 ') + '). Read error.attempted for the URLs.';
+}
+
+function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout: number, onAttempt: ((attempt: LaunchAttempt) => void) | undefined, failure: string): Promise<AppOpenedBy> {
+    return new Promise<AppOpenedBy>(function (resolve: (value: AppOpenedBy) => void, reject: (error: LaunchError) => void): void {
+        const attempted: LaunchAttempt[] = [];
+        const total: number = candidates.length;
+
+        function step(index: number): void {
+            if (index >= total) return reject(createLaunchError('all-failed', failure + describeAttempts(attempted), attempted));
+
+            const by: AppOpenedBy = candidates[index][0];
+            const url: URLStringOrFallback = candidates[index][1];
+            const attempt: LaunchAttempt = {
+                by: by,
+                url: typeof url === 'string' ? url : FUNCTION_FALLBACK_LABEL,
+                index: index,
+                total: total,
+            };
+
+            attempted.push(attempt);
+            notifyAttempt(onAttempt, attempt);
+
+            if (typeof url !== 'string') {
+                try {
+                    url();
+                } catch (_: unknown) {
+                    return step(index + 1);
+                }
+
+                return resolve(by);
+            }
+
+            openURL(index, url, timeout, isTerminalCandidate(by, url))
+                .then(function (): void {
+                    resolve(by);
+                })
+                .catch(function (): void {
+                    step(index + 1);
+                });
+        }
+
+        step(0);
+    });
+}
+
 function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallback][], number] {
     const resolved: [AppOpenedBy, URLStringOrFallback][] = [];
     const os: OS = PlatformKit.os.name;
 
-    if (os === 'unknown') throw new Error('Cannot resolve app open options: unsupported or undetected OS. (userAgent: "' + PlatformKit.userAgent + '")');
+    if (os === 'unknown') throw createLaunchError('unsupported-os', 'Cannot resolve app open options: unsupported or undetected OS. (userAgent: "' + PlatformKit.userAgent + '")', []);
 
     // common
     let scheme: string | undefined;
@@ -1424,7 +1529,7 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
             setTimeout(function (): void {
                 if (module.value.length > 0) done(true);
                 else done(false);
-            }, 1000);
+            }, CANCEL_DELAY);
         }
 
         function onvisibilitychange(): void {
@@ -1565,6 +1670,8 @@ const LaunchKit: LaunchKitInstance = {
     },
 
     app(options: AppOpenOptions = {}): Promise<AppOpenedBy> {
+        if (APP_IN_FLIGHT !== null) return APP_IN_FLIGHT;
+
         let resolved: [[AppOpenedBy, URLStringOrFallback][], number];
 
         try {
@@ -1576,43 +1683,19 @@ const LaunchKit: LaunchKitInstance = {
         const urls: [AppOpenedBy, URLStringOrFallback][] = resolved[0];
         const timeout: number = resolved[1];
 
-        if (urls.length === 0) return Promise.reject(new Error('No openable URL candidates were resolved for the current OS ("' + PlatformKit.os.name + '"). Provide at least one of: scheme, intent, universal, fallback, or store id for this platform.'));
+        if (urls.length === 0) return Promise.reject(createLaunchError('no-candidates', 'No openable URL candidates were resolved for the current OS ("' + PlatformKit.os.name + '"). Provide at least one of: scheme, intent, universal, fallback, or store id for this platform.', []));
 
-        return new Promise(function (resolve: (value: AppOpenedBy) => void, reject: (urlOpenError: Error) => void): Promise<void> | void {
-            const tried: string[] = [];
+        const attempt: Promise<AppOpenedBy> = runCandidates(urls, timeout, options.onAttempt, 'Failed to open the application.');
 
-            function openURLSequential(index: number = 0): Promise<void> | void {
-                if (index >= urls.length) return reject(new Error('Failed to open the application using all available URLs.\n\n' + 'Attempted URLs:\n' + joining(tried, undefined, '\n↓\n')));
+        function release(): void {
+            if (APP_IN_FLIGHT === attempt) APP_IN_FLIGHT = null;
+        }
 
-                const entry: [AppOpenedBy, URLStringOrFallback] = urls[index];
-                const by: AppOpenedBy = entry[0];
-                const url: URLStringOrFallback = entry[1];
+        APP_IN_FLIGHT = attempt;
 
-                if (typeof url === 'string') {
-                    tried[index] = url;
+        attempt.then(release, release);
 
-                    return openURL(index, url, timeout)
-                        .then(function (): void {
-                            resolve(by);
-                        })
-                        .catch(function (): void {
-                            openURLSequential(index + 1);
-                        });
-                } else {
-                    tried[index] = '[function fallback]';
-
-                    try {
-                        url();
-                    } catch (_: unknown) {
-                        return openURLSequential(index + 1);
-                    }
-
-                    resolve(by);
-                }
-            }
-
-            return openURLSequential();
-        });
+        return attempt;
     },
 
     telephone(options: TelephoneOptions = {}): Promise<void> {
@@ -1666,9 +1749,9 @@ const LaunchKit: LaunchKitInstance = {
         return openURL(0, url, getDefaultTimeout());
     },
 
-    map(options: MapOptions = {}): Promise<void> {
+    map(options: MapOptions = {}): Promise<AppOpenedBy> {
         const params: string[] = [];
-        const urls: URLStringOrFallback[] = [];
+        const candidates: [AppOpenedBy, URLStringOrFallback][] = [];
         let url: string = '';
 
         switch (PlatformKit.os.name) {
@@ -1685,7 +1768,7 @@ const LaunchKit: LaunchKitInstance = {
                 if (typeof options.zoom !== 'undefined') params.push('z=' + options.zoom);
                 if (params.length > 0) url = url + '?' + joining(params, undefined, '&');
 
-                urls.push(url);
+                candidates.push(['scheme', url]);
 
                 break;
             case 'ios':
@@ -1703,7 +1786,7 @@ const LaunchKit: LaunchKitInstance = {
 
                 if (typeof options.zoom !== 'undefined') params.push('z=' + options.zoom);
 
-                urls.push('maps://?' + joining(params, undefined, '&'));
+                candidates.push(['scheme', 'maps://?' + joining(params, undefined, '&')]);
 
                 break;
             case 'windows':
@@ -1719,11 +1802,11 @@ const LaunchKit: LaunchKitInstance = {
 
                 if (typeof options.zoom !== 'undefined') params.push('lvl=' + options.zoom);
 
-                urls.push('bingmaps:?' + joining(params, undefined, '&'));
+                candidates.push(['scheme', 'bingmaps:?' + joining(params, undefined, '&')]);
         }
 
         if (typeof options.fallback !== 'undefined') {
-            urls.push(stripURL(options.fallback));
+            candidates.push(['fallback', stripURL(options.fallback)]);
         } else {
             const params: string[] = ['api=1'];
 
@@ -1732,44 +1815,17 @@ const LaunchKit: LaunchKitInstance = {
 
                 if (typeof options.directions.origin !== 'undefined') params.push('origin=' + encodeMapValue(options.directions.origin));
 
-                urls.push('https://www.google.com/maps/dir/?' + joining(params, undefined, '&'));
+                candidates.push(['fallback', 'https://www.google.com/maps/dir/?' + joining(params, undefined, '&')]);
             } else {
                 if (typeof options.coordinate !== 'undefined') params.push('query=' + options.coordinate[0] + ',' + options.coordinate[1]);
                 else if (typeof options.query !== 'undefined') params.push('query=' + escapeURIComponentString(options.query));
                 if (typeof options.zoom !== 'undefined') params.push('zoom=' + options.zoom);
 
-                urls.push('https://www.google.com/maps/search/?' + joining(params, undefined, '&'));
+                candidates.push(['fallback', 'https://www.google.com/maps/search/?' + joining(params, undefined, '&')]);
             }
         }
 
-        return new Promise(function (resolve: () => void, reject: (urlOpenError: Error) => void): Promise<void> | void {
-            const tried: string[] = [];
-
-            function openURLSequential(index: number = 0): Promise<void> | void {
-                if (index >= urls.length) return reject(new Error('Failed to open a map using all available URLs.\n\nAttempted URLs:\n' + joining(tried, undefined, '\n↓\n')));
-
-                const url: URLStringOrFallback = urls[index];
-
-                if (typeof url === 'string') {
-                    tried[index] = url;
-
-                    return openURL(index, url, getDefaultTimeout())
-                        .then(function (): void {
-                            resolve();
-                        })
-                        .catch(function (): void {
-                            openURLSequential(index + 1);
-                        });
-                } else {
-                    tried[index] = '[function fallback]';
-
-                    url();
-                    resolve();
-                }
-            }
-
-            return openURLSequential();
-        });
+        return runCandidates(candidates, getDefaultTimeout(), options.onAttempt, 'Failed to open a map.');
     },
 
     filepicker(options: FilepickerOptions = {}): Promise<File[]> {
