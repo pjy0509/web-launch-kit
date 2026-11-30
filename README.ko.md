@@ -24,6 +24,7 @@ npm install web-launch-kit
 | 멤버 | 시그니처 | 설명 |
 | --- | --- | --- |
 | `LaunchKit.version` | `string` | 설치된 패키지 버전 |
+| `LaunchKit.debug` | `boolean` (get/set) | 각 실행 시도 전에 `debugger`로 정지. 기본값 `false` |
 | `LaunchKit.SettingType` | `enum` | 설정 화면: `General`, `Network`, `Display`, `Appearance`, `Accessibility`, `Battery`, `Datetime`, `Language`, `Accounts`, `Storage` |
 | `LaunchKit.app(options?)` | `Promise<AppOpenedBy>` | 가능한 최선의 경로로 앱을 실행하고, 어떤 경로로 열렸는지 반환 |
 | `LaunchKit.telephone(options?)` | `Promise<void>` | 전화 앱 열기 (`tel:`) |
@@ -258,6 +259,24 @@ await LaunchKit.map({ directions: { destination: 'Seoul Station', origin: [37.56
 라벨 형식을 검색어로 잘못 해석하기 때문입니다. 안드로이드 `geo:`에는 표준 경로 안내가 없어서
 경로는 Google Maps 폴백을 쓰고, Windows도 지도 앱이 단종되어 `bingmaps:`가 대개 웹 폴백으로
 넘어갑니다.
+
+## 콘솔에서 테스트하기
+
+DevTools 콘솔에서 실행 메서드를 호출하면 페이지에 포커스도, 사용자 activation도 없는
+상태가 됩니다. 둘 다 프로그램으로는 되돌릴 수 없어서 시도가 실패하고 앱 전환 감지도 볼 것이
+없습니다. 같은 호출을 클릭 핸들러 안에서 하면 정상 동작합니다.
+
+`debug`를 켜면 화면 이동 직전에 정지합니다. 재개 버튼을 누르면 포커스와 activation이
+돌아와서 콘솔에서도 실제 탭과 동일하게 동작합니다.
+
+```js
+LaunchKit.debug = true
+
+await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
+```
+
+그 외에는 꺼두세요. 모든 실행 메서드가 같은 지점을 지나므로 `telephone`, `message`,
+`mail`, `map`에서도 후보마다 한 번씩 정지합니다.
 
 ## 시스템 설정
 

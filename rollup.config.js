@@ -34,7 +34,7 @@ const jsBundles = formats.map((fmt) => {
 			exports: fmt.exports,
 			name: umdName,
 			sourcemap: true,
-			plugins: [terser()],
+			plugins: [terser({compress: {drop_debugger: false}})],
 		})
 	}
 	

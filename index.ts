@@ -294,6 +294,27 @@ export interface LaunchKitInstance {
     readonly SettingType: typeof SettingType;
 
     /**
+     * Pauses on a `debugger` statement before each launch attempt. Defaults to `false`.
+     *
+     * @remarks
+     * Calling a launch method from the DevTools console leaves the page without focus and
+     * without user activation, so the attempt fails and app-switch detection cannot work.
+     * Neither can be restored programmatically. With this on, execution pauses before the
+     * navigation and pressing resume hands both back, so a console-driven test behaves like
+     * a real tap. Leave it off outside that workflow — every launch method routes through
+     * the same place.
+     *
+     * @example
+     * ```ts
+     * LaunchKit.debug = true;
+     * await LaunchKit.app({ ios: { scheme: 'myapp://' } });
+     * ```
+     */
+    get debug(): boolean;
+
+    set debug(value: boolean);
+
+    /**
      * Auxiliary helpers: capability probes and async store-id lookups.
      */
     readonly utils: LaunchKitUtils;
@@ -465,6 +486,7 @@ const DEFAULT_TIMEOUT: number = 750;
 const GLOBAL: GlobalLike = getGlobal();
 const NAVIGATOR: Navigator | undefined = GLOBAL.navigator;
 let CLEANUP_INPUT_ELEMENT: null | (() => void) = null;
+let DEBUG: boolean = false;
 
 function createTypeGuard<T>(tag: string): (value: unknown) => value is T {
     return function (value: unknown): value is T {
@@ -749,8 +771,8 @@ function openURL(tried: number, url: string, timeout: number): Promise<void> {
     }
 
     return new Promise<void>(function (resolve: () => void, reject: () => void): void {
-        // Pause here when DevTools is open — focus/blur detection is unreliable while debugging
-        debugger;
+        // Opt-in only. Calling a launch method from the DevTools console leaves the page without focus or user activation, and neither can be restored programmatically — pausing here lets the developer hand both back by pressing resume.
+        if (DEBUG) debugger;
 
         let timeoutId: ReturnType<typeof setTimeout> | undefined;
         let resolved: boolean = false;
@@ -1516,6 +1538,14 @@ function walk(directory: FileSystemDirectoryHandle, basePath: string = ''): Prom
 const LaunchKit: LaunchKitInstance = {
     SettingType: SettingType,
     version: packageJSON.version,
+
+    get debug(): boolean {
+        return DEBUG;
+    },
+
+    set debug(value: boolean) {
+        DEBUG = value === true;
+    },
 
     utils: {
         get canOpenIntent(): boolean {

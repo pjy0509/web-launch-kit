@@ -25,6 +25,7 @@ The bundle is self-contained (OS/locale detection is inlined) — no peer script
 | Member | Signature | Description |
 | --- | --- | --- |
 | `LaunchKit.version` | `string` | The installed package version |
+| `LaunchKit.debug` | `boolean` (get/set) | Pause on a `debugger` before each launch attempt; defaults to `false` |
 | `LaunchKit.SettingType` | `enum` | Setting panes: `General`, `Network`, `Display`, `Appearance`, `Accessibility`, `Battery`, `Datetime`, `Language`, `Accounts`, `Storage` |
 | `LaunchKit.app(options?)` | `Promise<AppOpenedBy>` | Launch an app via the best available route; resolves with which route opened it |
 | `LaunchKit.telephone(options?)` | `Promise<void>` | Open the dialer (`tel:`) |
@@ -261,6 +262,24 @@ handlers other than Google Maps misread the labelled form as a search. Android's
 `geo:` scheme also has no standard directions support, so routes use the Google Maps
 fallback there, and on Windows the discontinued Maps app means `bingmaps:` usually
 defers to the web fallback too.
+
+## Testing from the console
+
+Calling a launch method from the DevTools console leaves the page without focus and without
+user activation. Neither can be restored programmatically, so the attempt fails and
+app-switch detection has nothing to observe — the same call from a click handler works fine.
+
+Set `debug` to pause before the navigation. Pressing resume hands focus and activation back,
+so the console behaves like a real tap.
+
+```js
+LaunchKit.debug = true
+
+await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
+```
+
+Leave it off otherwise — every launch method routes through the same place, so it would
+pause on `telephone`, `message`, `mail`, and `map` too, once per candidate.
 
 ## System settings
 
