@@ -411,6 +411,11 @@ the button on `utils.canEscapeWebview`.
 - **Web fallbacks resolve on navigation.** A `fallback` or web-store candidate replaces the
   document, so there is no app switch to wait for — those resolve as soon as the navigation
   is issued instead of risking a rejection after the move already succeeded.
+- **Unplanned navigations settle too.** A candidate that turns into a real navigation — a
+  universal link whose app is not installed, an intent whose browser fallback fires — used to
+  unload the document before the timeout, losing the result. `pagehide` now resolves the
+  candidate, and since an app switch fires `hidden` without `pagehide`, the two cases stay
+  distinguishable. The resolve runs during unload, where `sendBeacon` still delivers.
 
 ## Browser support
 

@@ -763,6 +763,20 @@ function resolveFocusEventConfig(): FocusEventConfig {
     }
 }
 
+interface EventBinding {
+    configured: boolean;
+    target: EventTarget;
+    type: string;
+}
+
+function resolveEventBinding(config: EventConfig): EventBinding {
+    return {
+        configured: typeof config.target !== 'undefined' && typeof config.type !== 'undefined',
+        target: config.target as EventTarget,
+        type: config.type as string,
+    };
+}
+
 function openURL(tried: number, url: string, timeout: number, terminal: boolean = false): Promise<void> {
     const config: FocusEventConfig = resolveFocusEventConfig();
     const top: WindowProxy = getTopmostWindow();
@@ -840,6 +854,9 @@ function openURL(tried: number, url: string, timeout: number, terminal: boolean 
         // Opt-in only. Calling a launch method from the DevTools console leaves the page without focus or user activation, and neither can be restored programmatically — pausing here lets the developer hand both back by pressing resume.
         if (DEBUG) debugger;
 
+        const blurBinding: EventBinding = resolveEventBinding(config.blur);
+        const focusBinding: EventBinding = resolveEventBinding(config.focus);
+        const visibilityBinding: EventBinding = resolveEventBinding(config.visibilitychange);
         let timeoutId: ReturnType<typeof setTimeout> | undefined;
         let resolved: boolean = false;
 
@@ -851,9 +868,10 @@ function openURL(tried: number, url: string, timeout: number, terminal: boolean 
             }
 
             try {
-                if (typeof config.blur.target !== 'undefined' && typeof config.blur.type !== 'undefined') EventKit.remove(config.blur.target, config.blur.type, onblur);
-                if (typeof config.focus.target !== 'undefined' && typeof config.focus.type !== 'undefined') EventKit.remove(config.focus.target, config.focus.type, onfocus);
-                if (typeof config.visibilitychange.target !== 'undefined' && typeof config.visibilitychange.type !== 'undefined') EventKit.remove(config.visibilitychange.target, config.visibilitychange.type, onvisibilitychange);
+                if (blurBinding.configured) EventKit.remove(blurBinding.target, blurBinding.type, onblur);
+                if (focusBinding.configured) EventKit.remove(focusBinding.target, focusBinding.type, onfocus);
+                if (visibilityBinding.configured) EventKit.remove(visibilityBinding.target, visibilityBinding.type, onvisibilitychange);
+                if (navigationPagehide) EventKit.remove(top, 'pagehide', onpagehide);
             } catch (_: unknown) {
                 // cross-origin window
             }
@@ -890,8 +908,8 @@ function openURL(tried: number, url: string, timeout: number, terminal: boolean 
                 timeoutId = undefined;
             }
 
-            if (typeof config.blur.target !== 'undefined' && typeof config.blur.type !== 'undefined') EventKit.remove(config.blur.target, config.blur.type, onblur);
-            if (typeof config.focus.target !== 'undefined' && typeof config.focus.type !== 'undefined') EventKit.add(config.focus.target, config.focus.type, onfocus);
+            if (blurBinding.configured) EventKit.remove(blurBinding.target, blurBinding.type, onblur);
+            if (focusBinding.configured) EventKit.add(focusBinding.target, focusBinding.type, onfocus);
         }
 
         function onfocus(): void {
@@ -903,12 +921,19 @@ function openURL(tried: number, url: string, timeout: number, terminal: boolean 
             else onfocus();
         }
 
+        function onpagehide(): void {
+            done(true);
+        }
+
+        const navigationPagehide: boolean = config.blur.type !== 'pagehide';
+
         timeoutId = setTimeout(function (): void {
             done(false);
         }, timeout);
 
-        if (typeof config.blur.target !== 'undefined' && typeof config.blur.type !== 'undefined') EventKit.add(config.blur.target, config.blur.type, onblur);
-        if (typeof config.visibilitychange.target !== 'undefined' && typeof config.visibilitychange.type !== 'undefined') EventKit.add(config.visibilitychange.target, config.visibilitychange.type, onvisibilitychange);
+        if (blurBinding.configured) EventKit.add(blurBinding.target, blurBinding.type, onblur);
+        if (visibilityBinding.configured) EventKit.add(visibilityBinding.target, visibilityBinding.type, onvisibilitychange);
+        if (navigationPagehide) EventKit.add(top, 'pagehide', onpagehide);
 
         if (!hasFocus(topDocument)) restoreFocus();
 
@@ -1694,6 +1719,8 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
     }
 
     function resolveInput(module: HTMLInputElement, resolve: (files: File[]) => void): void {
+        const focusBinding: EventBinding = resolveEventBinding(config.focus);
+        const visibilityBinding: EventBinding = resolveEventBinding(config.visibilitychange);
         let resolved: boolean = false;
 
         function done(success: boolean): void {
@@ -1734,8 +1761,8 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
             };
         } else {
             module.onclick = function (): void {
-                if (typeof config.focus.target !== 'undefined' && typeof config.focus.type !== 'undefined') EventKit.add(config.focus.target, config.focus.type, onfocus);
-                if (typeof config.visibilitychange.target !== 'undefined' && typeof config.visibilitychange.type !== 'undefined') EventKit.add(config.visibilitychange.target, config.visibilitychange.type, onvisibilitychange);
+                if (focusBinding.configured) EventKit.add(focusBinding.target, focusBinding.type, onfocus);
+                if (visibilityBinding.configured) EventKit.add(visibilityBinding.target, visibilityBinding.type, onvisibilitychange);
                 setTimeout(function (): void {
                     EventKit.add(topDocument, 'click', onclick);
                 }, 100);
@@ -1750,8 +1777,8 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
             CLEANUP_INPUT_ELEMENT = null;
 
             try {
-                if (typeof config.focus.target !== 'undefined' && typeof config.focus.type !== 'undefined') EventKit.remove(config.focus.target, config.focus.type, onfocus);
-                if (typeof config.visibilitychange.target !== 'undefined' && typeof config.visibilitychange.type !== 'undefined') EventKit.remove(config.visibilitychange.target, config.visibilitychange.type, onvisibilitychange);
+                if (focusBinding.configured) EventKit.remove(focusBinding.target, focusBinding.type, onfocus);
+                if (visibilityBinding.configured) EventKit.remove(visibilityBinding.target, visibilityBinding.type, onvisibilitychange);
                 EventKit.remove(topDocument, 'click', onclick);
             } catch (_) {
             }
