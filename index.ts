@@ -1,5 +1,5 @@
 import packageJSON from "./package.json" with {type: 'json'};
-import PlatformKit, {Browsers, type OS} from 'web-platform-kit';
+import PlatformKit, {Browsers, type InAppBrowsers, type OS} from 'web-platform-kit';
 import EventKit from 'web-event-kit';
 import {createHiddenElement} from "./utils/create-hidden-element";
 import {getProductId, getProductIdAsync, getTrackId, getTrackIdAsync} from "./utils/get-id";
@@ -173,6 +173,10 @@ export declare interface MapOptions {
     onAttempt?: (attempt: LaunchAttempt) => void;
 }
 
+export declare interface EscapeWebviewOptions {
+    url?: URLCandidate;
+}
+
 /**
  * Auxiliary helpers for {@link LaunchKitInstance} — environment probes and store-id lookups.
  */
@@ -205,6 +209,18 @@ interface LaunchKitUtils {
      * `false` on iOS, on Windows below 10, and on macOS below 10.10.
      */
     get canOpenSetting(): boolean;
+
+    /**
+     * Whether {@link LaunchKitInstance.escapeWebview} has an escape route in the current environment.
+     *
+     * @remarks
+     * `true` inside the KakaoTalk / LINE in-app browsers, which ship dedicated routes on
+     * both Android and iOS. Other webviews depend on the OS route: Android needs a working
+     * `intent://` (see {@link canOpenIntent}), iOS needs the undocumented `x-safari-` scheme
+     * (iOS 15 and 17+, but not 16, and blocked inside Facebook / Instagram). `false` outside
+     * a webview, and always on Windows / macOS.
+     */
+    get canEscapeWebview(): boolean;
 
     /**
      * Looks up an App Store `trackId` from an iOS/macOS bundle id (async, non-blocking).
@@ -434,6 +450,22 @@ export interface LaunchKitInstance {
      * settings screen on older API levels; macOS 13+ uses the newer System Settings schema.
      */
     setting(type?: SettingType): Promise<void>;
+
+    /**
+     * Escapes an in-app browser (webview) by reopening a URL in the external default browser.
+     *
+     * @param options - The `url` to reopen; defaults to the current page URL.
+     * @returns Resolves once the escape attempt settles.
+     *
+     * @remarks
+     * Picks the route for the current environment: KakaoTalk's `kakaotalk://web/openExternal`
+     * scheme and LINE's documented `openExternalBrowser=1` query parameter, both working on
+     * Android and iOS; other webviews use a Chrome-pinned `intent://` URL on Android and the
+     * undocumented `x-safari-` scheme on iOS (15 and 17+, but not 16, and blocked inside
+     * Facebook / Instagram). Only http(s) URLs can be reopened. Rejects outside a webview and
+     * where no route is available — gate on {@link LaunchKitUtils.canEscapeWebview} first.
+     */
+    escapeWebview(options?: EscapeWebviewOptions): Promise<void>;
 }
 
 const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Record<SettingType, string>> = {
@@ -1231,7 +1263,7 @@ function isFullyBlockedInAppBrowser(): boolean {
     // Browser:     WeChat / QQ / Qzone / Baidu (Android in-app browsers)
     // Bug:         Custom schemes, intent:// and market:// are all blocked (whitelist-only webviews), so every non-https candidate burns its timeout without any chance of launching.
     // Rationale:   callapp-lib routes these environments straight to the fallback URL on Android; 2023 field reports confirm all Android launch methods remain banned inside WeChat. Weibo is partner-gated rather than fully blocked — see isPartnerAppOnly.
-    // Sources:     https://www.redream.cn/2023/11/29/h5%E5%94%A4%E8%B5%B7app/
+    // Sources:     https://www.redream.cn/2023/11/29/hㅇ5%E5%94%A4%E8%B5%B7app/
     return /micromessenger\/[\w.]+/i.test(userAgent) || / qq\/[\d.]+/i.test(userAgent) || /qzone\/.*_qz_[\d.]+/i.test(userAgent) || /baiduboxapp\/[\d.]+/i.test(userAgent);
 }
 
@@ -1242,6 +1274,50 @@ function isPartnerAppOnly(): boolean {
     // Rationale:   callapp-lib models this as the `isSupportWeibo` opt-in — `Browser.isWeibo && !isSupportWeibo` appears in both its iOS and Android branches, and Weibo is the only environment given a partner escape hatch there. Partnership cannot be detected at runtime; callers declare it via AppInfo.assumeAllowedInApp.
     // Sources:     https://github.com/suanmei/callapp-lib/blob/master/src/index.ts
     return /weibo.*weibo__[\d.]+/i.test(PlatformKit.userAgent);
+}
+
+function canOpenXSafari(): boolean {
+    if (PlatformKit.os.name !== 'ios') return false;
+
+    const version: string = PlatformKit.os.version;
+
+    // Browser:     iOS webviews (WKWebView-based in-app browsers)
+    // Version:     v < 15.0, 16.0 ≤ v < 17.0
+    // Bug:         `x-safari-https://` is an undocumented Safari scheme; iOS 16 ignores it and no evidence of support exists below 15, so the navigation would burn its timeout without any chance of escaping.
+    // Rationale:   The scheme was macOS-only until Safari picked it up on iOS; a June 2024 field retest confirms it opens Safari on iOS 15 / 17 / 18 while reporting the iOS 16 gap explicitly, so both the known-broken and the untested ranges are excluded.
+    // Sources:     https://christiantietze.de/posts/2023/05/safari-for-mac-url-scheme/
+    if (PlatformKit.compareVersion(version, '15.0') < 0) return false;
+    if (PlatformKit.compareVersion(version, '16.0') >= 0 && PlatformKit.compareVersion(version, '17.0') < 0) return false;
+
+    // Browser:     Facebook / Instagram (iOS in-app browsers)
+    // Version:
+    // Bug:         `x-safari-https://` navigations are intercepted and silently dropped — no error, no fallback — so the attempt only burns its timeout.
+    // Rationale:   Field reports through 2025–2026 confirm Meta blocks the scheme (browser piggyback schemes like `googlechromes://` still prompt, so the block is scheme-specific); no version lifting it is known, so both apps stay excluded.
+    // Sources:     https://github.com/shalanah/inapp-debugger/issues/16
+    const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
+
+    if (inAppBrowser === 'facebook' || inAppBrowser === 'instagram') return false;
+
+    return canOpenScheme();
+}
+
+function isInWebview(): boolean {
+    return PlatformKit.inAppBrowser !== null || PlatformKit.webview;
+}
+
+function canEscapeWebview(): boolean {
+    if (!isInWebview()) return false;
+
+    const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
+
+    // KakaoTalk and LINE ship dedicated escape routes that work on both Android and iOS
+    if (inAppBrowser === 'kakaotalk' || inAppBrowser === 'line') return true;
+
+    if (PlatformKit.os.name === 'android') return canOpenIntent();
+    if (PlatformKit.os.name === 'ios') return canOpenXSafari();
+
+    // No known escape route for windows / macos webviews
+    return false;
 }
 
 // `ms-settings:` needs Windows 10. `PlatformKit.os.version` mixes marketing names with
@@ -1357,6 +1433,34 @@ function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>): string {
         default:
             return os satisfies never;
     }
+}
+
+function appendURLParameter(url: string, parameter: string): string {
+    const index: number = url.indexOf('#');
+    const base: string = index === -1 ? url : url.substring(0, index);
+    const hash: string = index === -1 ? '' : url.substring(index);
+
+    return base + (base.indexOf('?') === -1 ? '?' : '&') + parameter + hash;
+}
+
+function createEscapeWebviewURL(url: string): string | undefined {
+    const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
+
+    // KakaoTalk hands the URL to the system default browser via its own scheme
+    // https://burndogfather.com/271
+    if (inAppBrowser === 'kakaotalk') return 'kakaotalk://web/openExternal?url=' + escapeURIComponentString(url);
+
+    // LINE documents the `openExternalBrowser=1` query parameter for this exact purpose
+    // https://developers.line.biz/en/docs/line-login/using-line-url-scheme/#opening-url-in-external-browser
+    if (inAppBrowser === 'line') return appendURLParameter(url, 'openExternalBrowser=1');
+
+    // Chrome is pinned because a bare VIEW intent can resolve right back into the hosting app; the original URL rides along as S.browser_fallback_url so a Chrome-less device stays in place instead of landing on the Play Store
+    if (PlatformKit.os.name === 'android' && canOpenIntent()) return createIntentURL(url, 'com.android.chrome', url);
+
+    // `x-safari-` prefixes the whole http(s) URL and always opens Safari — see canOpenXSafari for the version gate
+    if (PlatformKit.os.name === 'ios' && canOpenXSafari()) return 'x-safari-' + url;
+
+    return undefined;
 }
 
 function escapeURIComponentString(value: string): string {
@@ -1668,6 +1772,10 @@ const LaunchKit: LaunchKitInstance = {
             return canOpenSetting();
         },
 
+        get canEscapeWebview(): boolean {
+            return canEscapeWebview();
+        },
+
         getTrackId: getTrackIdAsync,
         getProductId: getProductIdAsync,
     },
@@ -1949,6 +2057,20 @@ const LaunchKit: LaunchKitInstance = {
 
             return openURLSequential();
         });
+    },
+
+    escapeWebview(options: EscapeWebviewOptions = {}): Promise<void> {
+        if (!isInWebview()) return Promise.reject(new Error('Escaping the webview is not needed: the current environment is not an in-app browser or webview. (userAgent: "' + PlatformKit.userAgent + '")'));
+
+        const url: string = typeof options.url !== 'undefined' ? stripURL(options.url) : getTopmostWindow().location.href;
+
+        if (!isWebURL(url)) return Promise.reject(new Error('Cannot escape the webview: only http(s) URLs can be reopened in an external browser. (url: "' + url + '")'));
+
+        const escape: string | undefined = createEscapeWebviewURL(url);
+
+        if (typeof escape === 'undefined') return Promise.reject(new Error('Failed to escape the webview: no escape route is available in the current environment. (userAgent: "' + PlatformKit.userAgent + '")'));
+
+        return openURL(0, escape, getDefaultTimeout(), isWebURL(escape));
     },
 }
 

@@ -34,7 +34,8 @@ The bundle is self-contained (OS/locale detection is inlined) — no peer script
 | `LaunchKit.map(options?)` | `Promise<AppOpenedBy>` | Open a map by query, coordinate, or directions; native app per-OS with a Google Maps web fallback |
 | `LaunchKit.filepicker(options?)` | `Promise<File[]>` | Pick files or a directory (File System Access API, with input fallback) |
 | `LaunchKit.setting(type?)` | `Promise<void>` | Open a system-settings pane where supported |
-| `LaunchKit.utils` | object | `canOpenIntent` / `canOpenUniversal` / `canOpenSetting` getters, plus async `getTrackId` / `getProductId` |
+| `LaunchKit.escapeWebview(options?)` | `Promise<void>` | Reopen a URL (the current page by default) in the external browser, escaping an in-app webview |
+| `LaunchKit.utils` | object | `canOpenIntent` / `canOpenUniversal` / `canOpenSetting` / `canEscapeWebview` getters, plus async `getTrackId` / `getProductId` |
 
 `AppOpenedBy` is one of: `"scheme"`, `"universal"`, `"intent"`, `"fallback"`, `"store"`.
 
@@ -84,7 +85,8 @@ The global `LaunchKit` is a namespace object; the singleton is `LaunchKit.defaul
 The singleton shape is exported as `LaunchKitInstance`, and every option object has a
 named type: `AppOpenOptions`, `AndroidAppInfo`, `IOSAppInfo`, `WindowsAppInfo`,
 `MacOSAppInfo`, `TelephoneOptions`, `MessageOptions`, `MailOptions`, `MapOptions`,
-`FilepickerOptions`. `SettingType` is a value export; `AppOpenedBy` is a type.
+`FilepickerOptions`, `EscapeWebviewOptions`. `SettingType` is a value export;
+`AppOpenedBy` is a type.
 
 ```ts
 import LaunchKit, {
@@ -315,6 +317,34 @@ if (LaunchKit.utils.canOpenSetting) {
   await LaunchKit.setting(LaunchKit.SettingType.Network)
 }
 ```
+
+## Escaping in-app browsers
+
+`escapeWebview()` reopens a URL — the current page by default — in the external
+default browser, escaping the in-app webview the page is trapped in.
+
+```js
+import LaunchKit from 'web-launch-kit'
+
+if (LaunchKit.utils.canEscapeWebview) {
+  await LaunchKit.escapeWebview()
+}
+
+// Or send a specific URL out instead of the current page
+await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
+```
+
+The route depends on the environment. KakaoTalk exposes a dedicated
+`kakaotalk://web/openExternal` scheme and LINE honors the documented
+`openExternalBrowser=1` query parameter — both work on Android and iOS. Other
+webviews fall back to the OS route: a Chrome-pinned `intent://` URL on Android
+(the original URL rides along as `S.browser_fallback_url`, so a Chrome-less
+device stays in place), and the undocumented `x-safari-` scheme on iOS — which
+works on iOS 15 and 17+ but not 16, always opens Safari regardless of the
+default browser, and is blocked inside Meta's webviews (Facebook, Instagram).
+Only http(s) URLs can be reopened. Outside a webview, or where no route is
+available (hard-blocked webviews, iOS 16, desktop), the promise rejects — gate
+the button on `utils.canEscapeWebview`.
 
 ---
 
