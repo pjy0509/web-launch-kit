@@ -34,8 +34,8 @@ The bundle is self-contained (OS/locale detection is inlined) — no peer script
 | `LaunchKit.map(options?)` | `Promise<AppOpenedBy>` | Open a map by query, coordinate, or directions; native app per-OS with a Google Maps web fallback |
 | `LaunchKit.filepicker(options?)` | `Promise<File[]>` | Pick files or a directory (File System Access API, with input fallback) |
 | `LaunchKit.setting(type?)` | `Promise<void>` | Open a system-settings pane where supported |
-| `LaunchKit.escapeWebview(options?)` | `Promise<void>` | Reopen a URL (the current page by default) in the external browser, escaping an in-app webview |
-| `LaunchKit.utils` | object | `canOpenIntent` / `canOpenUniversal` / `canOpenSetting` / `canEscapeWebview` getters, plus async `getTrackId(bundleId)` / `getProductId(packageFamilyName, language?, country?)` |
+| `LaunchKit.escapeWebview(options?)` | `Promise<EscapeWebviewResult>` | Reopen a URL (the current page by default) in the external browser, escaping an in-app webview |
+| `LaunchKit.utils` | object | `canOpenIntent` / `canOpenUniversal` / `canOpenSetting` / `canEscapeWebview` / `userActivation` getters, plus async `getTrackId(bundleId)` / `getProductId(packageFamilyName, language?, country?)` |
 
 `AppOpenedBy` is one of: `"scheme"`, `"universal"`, `"intent"`, `"fallback"`, `"store"`.
 
@@ -48,30 +48,18 @@ The bundle is self-contained (OS/locale detection is inlined) — no peer script
 
 ---
 
-## ESM
+## Usage
 
 ```js
+// ESM
 import LaunchKit from 'web-launch-kit'
 
-await LaunchKit.telephone({ to: '+821012345678' })
-```
-
-## CommonJS
-
-The bundle is built with `exports: "named"`, so the singleton lives under `.default`:
-
-```js
+// CommonJS — the bundle is built with `exports: "named"`
 const { default: LaunchKit } = require('web-launch-kit')
-
-LaunchKit.telephone({ to: '+821012345678' })
 ```
-
-## UMD (browser `<script>`)
-
-The global `LaunchKit` is a namespace object; the singleton is `LaunchKit.default`.
-`SettingType` is also reachable as `LaunchKit.SettingType`.
 
 ```html
+<!-- UMD: the global is a namespace object -->
 <script src="https://unpkg.com/web-launch-kit/dist/launch-kit.umd.min.js"></script>
 <script>
     document.querySelector('#call').addEventListener('click', function () {
@@ -80,28 +68,14 @@ The global `LaunchKit` is a namespace object; the singleton is `LaunchKit.defaul
 </script>
 ```
 
-## TypeScript
-
-The singleton shape is exported as `LaunchKitInstance`, and every option object has a
-named type: `AppOpenOptions`, `AndroidAppInfo`, `IOSAppInfo`, `WindowsAppInfo`,
-`MacOSAppInfo`, `TelephoneOptions`, `MessageOptions`, `MailOptions`, `MapOptions`,
-`FilepickerOptions`, `EscapeWebviewOptions`. `SettingType` is a value export;
-`AppOpenedBy` is a type.
+Every option object has a named type, and `SettingType` is a value export.
 
 ```ts
-import LaunchKit, {
-  SettingType,
-  type AppOpenOptions,
-  type AppOpenedBy,
-} from 'web-launch-kit'
+import LaunchKit, {SettingType, type AppOpenOptions, type AppOpenedBy} from 'web-launch-kit'
 
-const options: AppOpenOptions = {
-  ios: { universal: 'https://example.com/profile/42', bundleId: 'com.example.myapp' },
-}
-
-const openedBy: AppOpenedBy = await LaunchKit.app(options)
-
-if (LaunchKit.utils.canOpenSetting) await LaunchKit.setting(SettingType.Network)
+const openedBy: AppOpenedBy = await LaunchKit.app({
+  ios: {universal: 'https://example.com/profile/42', bundleId: 'com.example.myapp'},
+} satisfies AppOpenOptions)
 ```
 
 ## Launching an app
@@ -225,15 +199,11 @@ Per-platform fields: Android accepts `intent` / `scheme` / `packageName` / `fall
 macOS accepts `scheme` / `bundleId` / `trackId`. All accept `fallback`, `timeout`,
 `allowAppStore`, `allowWebStore`, `language`, `country`.
 
-`language` / `country` localize the **web-store** candidate only — `hl` / `gl` on
-Google Play and the Microsoft Store, a country path segment plus `l` on the App
-Store. When `country` is omitted it is derived from `language`: a region subtag
-wins (`ko-KR` → `KR`), then `Intl.Locale.maximize()` where the runtime supports
-it. When neither yields a region, the country is simply dropped and the store
-falls back to its own geolocation — a wrong country can land on an
-"not available in your region" page, so omission is the safe default. Native
-app-store schemes (`market://`, `itms-apps://`, …) are untouched; the OS renders
-those in the device locale.
+`language` / `country` localize the **web-store** candidate only — `hl` / `gl` on Google
+Play and the Microsoft Store, a country path segment plus `l` on the App Store. An omitted
+`country` is derived from `language` (region subtag first, then `Intl.Locale.maximize()`),
+and dropped entirely when neither yields one, since a wrong country lands on a "not
+available in your region" page. Native store schemes are untouched: the OS localizes those.
 
 `onAttempt` fires synchronously before each candidate, which is where you drive the waiting
 UI — there is otherwise nothing on screen for the length of the timeout.
@@ -316,12 +286,9 @@ defers to the web fallback too.
 
 ## Testing from the console
 
-Calling a launch method from the DevTools console leaves the page without focus and without
-user activation. Neither can be restored programmatically, so the attempt fails and
-app-switch detection has nothing to observe — the same call from a click handler works fine.
-
-Set `debug` to pause before the navigation. Pressing resume hands focus and activation back,
-so the console behaves like a real tap.
+A call from the DevTools console has no focus and no user activation, so it fails and
+app-switch detection has nothing to observe. `debug` pauses on a `debugger` before the
+navigation; pressing resume hands both back, so the console behaves like a real tap.
 
 ```js
 LaunchKit.debug = true
@@ -329,8 +296,7 @@ LaunchKit.debug = true
 await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
 ```
 
-Leave it off otherwise — every launch method routes through the same place, so it would
-pause on `telephone`, `message`, `mail`, and `map` too, once per candidate.
+Leave it off otherwise — it pauses once per candidate, in every launch method.
 
 ## System settings
 
@@ -358,14 +324,43 @@ if (LaunchKit.utils.canEscapeWebview) {
 await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
 ```
 
+It resolves with which door it used and whether leaving was actually seen:
+
+```ts
+{ route: 'kakaotalk' | 'line' | 'intent' | 'x-safari', url: string, verified: boolean }
+```
+
+`verified` is `false` for LINE, whose route navigates this very page to an
+http(s) URL: an app that ignores the hint looks exactly like one that honors it,
+so the escape was issued, not confirmed.
+
 The route depends on the environment. KakaoTalk exposes a dedicated
 `kakaotalk://web/openExternal` scheme and LINE honors the documented
 `openExternalBrowser=1` query parameter — both work on Android and iOS. Other
-webviews fall back to the OS route: a Chrome-pinned `intent://` URL on Android
-(the original URL rides along as `S.browser_fallback_url`, so a Chrome-less
-device stays in place), and the undocumented `x-safari-` scheme on iOS — which
-works on iOS 15 and 17+ but not 16, always opens Safari regardless of the
-default browser, and is blocked inside Meta's webviews (Facebook, Instagram).
+webviews fall back to the OS route: a Chrome-pinned `intent://` URL on Android,
+and the undocumented `x-safari-` scheme on iOS — which works on iOS 15 and 17+
+but not 16, always opens Safari regardless of the default browser, and is
+blocked inside Meta's webviews (Facebook, Instagram).
+
+The Android intent carries **no** `S.browser_fallback_url`. The only URL there
+would be to fall back to is the page issuing the escape, and a webview that
+cannot open the intent would then reload it and escape again, without end.
+Without the key a failed intent leaves the page where it stands and the promise
+rejects with `escape-failed`, which is the caller's cue to open the app in place.
+
+For the same reason an escape that has just happened is not repeated:
+
+```js
+await LaunchKit.escapeWebview({ cooldown: 5000 })  // default 3000, 0 disables
+```
+
+`escape-cooldown` is raised only for the exact shape of the loop — the **same
+URL**, within the window, with the engine positively reporting that **no gesture
+has been spent**. Everything else passes: a different URL, an engine that does
+not report activation, and above all a reader who presses something, since that
+press carries a transient activation. A page reopened by an escape that landed
+back on itself is refused; a person asking again is not.
+
 Only http(s) URLs can be reopened. Outside a webview, or where no route is
 available (hard-blocked webviews, iOS 16, desktop), the promise rejects — gate
 the button on `utils.canEscapeWebview`.
@@ -374,49 +369,37 @@ the button on `utils.canEscapeWebview`.
 
 ## Notes
 
-- **Deep links need a real user gesture.** Universal links and custom schemes are
-  unreliable when triggered programmatically or from a same-origin context — they
-  fall back to the web instead of opening the app. Call `app()` from a click/tap handler.
-- **`app()` resolves with the route, not a guarantee of launch.** Detection relies on
-  focus/visibility heuristics with per-OS timeouts; a resolved `AppOpenedBy` means that
-  candidate was attempted and the page appeared to background, not a hard confirmation.
-- **`utils.getTrackId` / `getProductId` are async** and cached for an hour, so calling one
-  during page setup keeps `app()` from resolving the id inline. `app()` must run inside a
-  user gesture, so when the id is missing it looks it up synchronously rather than awaiting
-  and losing user activation. Passing `trackId` / `productId` directly skips it entirely.
-  `getProductId` also takes optional `language` / `country` to pin the Microsoft catalog
-  language and market — pass the same values you will give `app()`, since whether a lookup
-  succeeds can depend on the market and the pre-warmed cache should cover the same one.
-  When omitted, the market is derived the same way as the web-store country: explicit region
-  subtag first, then `Intl.Locale.maximize()` where the runtime supports it, then `en-US` / `US`.
-  `getTrackId` needs no locale — iTunes lookup is market-independent.
-- **Store-id lookups depend on remote APIs** (iTunes Lookup, Microsoft display catalog)
-  and are cached for one hour; failures resolve to `undefined` rather than throwing.
-- **In-app browsers are gated per candidate.** Inside webviews that block launches
-  (WeChat, QQ, Qzone, Baidu; Weibo unless partnered), dead candidates — custom schemes,
-  `intent://`, and store schemes like `market://` — are skipped up front instead of
-  burning their timeouts, so the chain falls straight through to `fallback` / web store
-  (the only routes that work there). Whitelisted partner apps opt back in with
-  `assumeAllowedInApp: true`.
-- **`allowIntent: false` drops the Android `intent://` route.** A derived `intent://` carries
-  `S.browser_fallback_url` — your `fallback` when you gave a URL, otherwise the store when a
-  `packageName` is present — so the browser handles that hop itself during the first attempt.
-  That is the fastest route to the store for a user without the app, but it also means the
-  first attempt always lands somewhere, and the plain scheme behind it never runs. Set
-  `allowIntent: false` to skip the route entirely and let the chain decide the order: scheme,
-  then `fallback`, then the store you allowed. An explicit `intent` is gated too, though the
+- **Deep links are most reliable from a real user gesture.** Call `app()` from a click
+  handler where you can. Activation is read as a hint about the route, never as a verdict
+  on whether to try — `app()` always attempts. A top-level navigation reaches the OS with
+  no activation at all; only the anchor and iframe routes are refused without a gesture.
+  `utils.userActivation` (`'active' | 'sticky' | 'none' | 'unknown'`) exposes the reading.
+- **`app()` resolves with the route, not a guarantee of launch.** Detection is a
+  focus/visibility heuristic on a per-OS timeout: a resolved `AppOpenedBy` means that
+  candidate was attempted and the page appeared to background.
+- **Pre-warm store ids.** `utils.getTrackId` / `getProductId` hit remote APIs (iTunes
+  Lookup, Microsoft display catalog), cache for an hour, and resolve to `undefined` on
+  failure. Call one during page setup, or pass `trackId` / `productId` directly — inside
+  `app()` a missing id is looked up synchronously rather than awaiting and losing the
+  gesture. `getProductId` takes the same optional `language` / `country` you give `app()`,
+  since a lookup can succeed in one market and not another.
+- **In-app browsers are gated per candidate.** Inside webviews that block launches (WeChat,
+  QQ, Qzone, Baidu; Weibo unless partnered), dead candidates are skipped up front instead
+  of burning their timeouts, so the chain falls straight to `fallback` / web store.
+  Whitelisted partner apps opt back in with `assumeAllowedInApp: true`.
+- **`allowIntent: false` drops the Android `intent://` route.** A derived intent carries
+  `S.browser_fallback_url`, so the browser handles that hop itself on the first attempt:
+  fastest route to the store, but the first attempt always lands somewhere and the plain
+  scheme behind it never runs. Turning it off lets the chain decide the order instead:
+  scheme, then `fallback`, then the store. An explicit `intent` is gated too, though the
   scheme, `packageName` and `fallback` parsed out of it are still used.
-- **`map()` uses the per-OS timeout** for each candidate, and resolves with the route that
-  worked just like `app()`.
-- **Web fallbacks resolve on navigation.** A `fallback` or web-store candidate replaces the
-  document, so there is no app switch to wait for — those resolve as soon as the navigation
-  is issued instead of risking a rejection after the move already succeeded.
-- **Unplanned navigations settle too.** A candidate that turns into a real navigation — a
-  universal link whose app is not installed, an intent whose browser fallback fires — used to
-  unload the document before the timeout, losing the result. `pagehide` now resolves the
-  candidate, and since an app switch fires `hidden` without `pagehide`, the two cases stay
-  distinguishable. The resolve runs during unload, where `sendBeacon` still delivers.
+- **Navigating candidates resolve on navigation.** A `fallback` or web-store candidate
+  replaces the document, so there is no app switch to wait for. The same goes for a
+  candidate that turns into an unplanned navigation — a universal link whose app is not
+  installed, an intent whose browser fallback fires: `pagehide` resolves it, and since an
+  app switch fires `hidden` without `pagehide`, the two stay distinguishable.
 
 ## Browser support
 
-Runs down to **IE 9**.
+Runs down to **IE 9** — which has no `Promise`, so supply a polyfill there: every method
+returns one.

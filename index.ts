@@ -6,6 +6,10 @@ import {getProductId, getProductIdAsync, getTrackId, getTrackIdAsync} from "./ut
 import {getTopmostWindow} from "./utils/get-topmost-window";
 import {DocumentLike, getGlobal, GlobalLike} from "./utils/get-global";
 
+/* ----------------------------------------------------------------------------
+ * Types
+ * ---------------------------------------------------------------------------- */
+
 interface FileSystemDirectoryHandleLike extends FileSystemDirectoryHandle {
     values(): AsyncIterator<FileSystemHandle>;
 }
@@ -46,12 +50,59 @@ interface AsyncIterator<T, TReturn = any, TNext = any> {
 }
 
 type IteratorResult<T, TReturn = any> = IteratorYieldResult<T> | IteratorReturnResult<TReturn>;
+
 declare type URLCandidate = URL | string;
+
 declare type URLCandidateOrFallback = URLCandidate | (() => any);
+
 declare type URLStringOrFallback = string | (() => any);
+
 export declare type OpenPickerStartIn = 'desktop' | 'documents' | 'downloads' | 'music' | 'pictures' | 'videos';
+
 export declare type AppOpenedBy = 'scheme' | 'universal' | 'intent' | 'fallback' | 'store';
-export declare type LaunchErrorCode = 'unsupported-os' | 'no-candidates' | 'all-failed';
+
+export declare type LaunchErrorCode =
+    'unsupported-os'
+    | 'no-candidates'
+    | 'all-failed'
+    | 'not-in-webview'
+    | 'not-a-web-url'
+    | 'no-escape-route'
+    // This tab escaped to the same URL moments ago and nothing was pressed
+    // since: the reopened page landed back here, and escaping again would loop.
+    | 'escape-cooldown'
+    // The escape was issued and the page never left.
+    | 'escape-failed';
+
+/**
+ * Which door {@link LaunchKitInstance.escapeWebview} used.
+ */
+export declare type EscapeWebviewRoute = 'kakaotalk' | 'line' | 'intent' | 'x-safari';
+
+/**
+ * What the engine says about this document's user activation.
+ *
+ * - `active`  — a gesture is live right now; every route is open.
+ * - `sticky`  — the reader has interacted at some point, but the transient
+ *               window has passed. This is also what a document arrived at by
+ *               a link click reports before anyone touches it.
+ * - `none`    — the engine reports neither. Top-level navigations still reach
+ *               the OS; the anchor and iframe routes are refused.
+ * - `unknown` — the engine does not report activation at all (older Safari,
+ *               Firefox, IE). Nothing can be concluded, so nothing is refused.
+ */
+export declare type UserActivationState = 'active' | 'sticky' | 'none' | 'unknown';
+
+export declare interface EscapeWebviewResult {
+    readonly route: EscapeWebviewRoute;
+    readonly url: string;
+    /**
+     * Whether leaving was actually observed. A route that navigates the current
+     * page to an http(s) URL (LINE) cannot be told apart from staying put, so it
+     * resolves `false`: the escape was issued, not confirmed.
+     */
+    readonly verified: boolean;
+}
 
 export declare interface LaunchAttempt {
     readonly by: AppOpenedBy;
@@ -63,19 +114,6 @@ export declare interface LaunchAttempt {
 export declare interface LaunchError extends Error {
     readonly code: LaunchErrorCode;
     readonly attempted: readonly LaunchAttempt[];
-}
-
-export enum SettingType {
-    General = 'general',
-    Network = 'network',
-    Display = 'display',
-    Appearance = 'appearance',
-    Accessibility = 'accessibility',
-    Battery = 'battery',
-    Datetime = 'datetime',
-    Language = 'language',
-    Accounts = 'accounts',
-    Storage = 'storage',
 }
 
 interface EventConfig {
@@ -177,6 +215,13 @@ export declare interface MapOptions {
 
 export declare interface EscapeWebviewOptions {
     url?: URLCandidate;
+    /**
+     * How long (ms) after an escape from this tab another one is refused.
+     * Every escape route can land back on the page that issued it — an
+     * `intent://` with no Chrome, a LINE hint the app ignores — and without a
+     * cooldown the reopened page escapes again, forever. `0` disables it.
+     */
+    cooldown?: number;
 }
 
 /**
@@ -223,6 +268,14 @@ interface LaunchKitUtils {
      * a webview, and always on Windows / macOS.
      */
     get canEscapeWebview(): boolean;
+
+    /**
+     * What the engine says about this document's user activation, so a surface
+     * can decide between launching now and asking the reader to press something.
+     *
+     * @see UserActivationState
+     */
+    get userActivation(): UserActivationState;
 
     /**
      * Looks up an App Store `trackId` from an iOS/macOS bundle id (async, non-blocking).
@@ -367,7 +420,6 @@ export interface LaunchKitInstance {
      */
     app(options?: AppOpenOptions): Promise<AppOpenedBy>;
 
-
     /**
      * Opens the dialer with a `tel:` URL.
      *
@@ -473,8 +525,58 @@ export interface LaunchKitInstance {
      * Facebook / Instagram). Only http(s) URLs can be reopened. Rejects outside a webview and
      * where no route is available — gate on {@link LaunchKitUtils.canEscapeWebview} first.
      */
-    escapeWebview(options?: EscapeWebviewOptions): Promise<void>;
+    escapeWebview(options?: EscapeWebviewOptions): Promise<EscapeWebviewResult>;
 }
+
+interface EventBinding {
+    configured: boolean;
+    target: EventTarget;
+    type: string;
+}
+
+/**
+ * How a single candidate is fired. The three were once one `terminal` boolean,
+ * which conflated "this is a page navigation" with "call it a success".
+ */
+interface OpenURLBehaviour {
+    // A page navigation needs no nudge iframe, and one would fetch the same URL twice.
+    nudge?: boolean;
+    // Resolve as soon as the navigation is issued. True only where arriving *is*
+    // the outcome (a store or fallback page), never as a guess about an app.
+    unverified?: boolean;
+    // Universal links open the app from a link activation, not from a JS
+    // navigation, so this candidate goes through a real anchor click.
+    anchor?: boolean;
+}
+
+interface EscapeWebviewDoor {
+    route: EscapeWebviewRoute;
+    url: string;
+    // Whether leaving can be told apart from staying. A door that navigates this
+    // page to an http(s) URL looks identical either way.
+    observable: boolean;
+}
+
+/* ----------------------------------------------------------------------------
+ * Enums
+ * ---------------------------------------------------------------------------- */
+
+export enum SettingType {
+    General = 'general',
+    Network = 'network',
+    Display = 'display',
+    Appearance = 'appearance',
+    Accessibility = 'accessibility',
+    Battery = 'battery',
+    Datetime = 'datetime',
+    Language = 'language',
+    Accounts = 'accounts',
+    Storage = 'storage',
+}
+
+/* ----------------------------------------------------------------------------
+ * Constants
+ * ---------------------------------------------------------------------------- */
 
 const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Record<SettingType, string>> = {
     android: {
@@ -528,28 +630,58 @@ const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Record<Se
 }
 
 const ANDROID_DEFAULT_TIMEOUT: number = 1000;
+
 const IOS_DEFAULT_TIMEOUT: number = 2000;
+
 const WINDOWS_DEFAULT_TIMEOUT: number = 750;
+
 const MACOS_DEFAULT_TIMEOUT: number = 750;
+
 const DEFAULT_TIMEOUT: number = 750;
+
 const GLOBAL: GlobalLike = getGlobal();
+
 const NAVIGATOR: Navigator | undefined = GLOBAL.navigator;
+
 const ALPHA2_REGION_PATTERN: RegExp = /^[A-Z]{2}$/;
+
+const isURL: (value: unknown) => value is URL = createTypeGuard<URL>('URL');
+
+const isDOMException: (value: unknown) => value is DOMException = createTypeGuard<DOMException>('DOMException');
+
+const isArray: (value: unknown) => value is Array<unknown> = createTypeGuard<Array<unknown>>('Array');
+
+const isPromise: (value: unknown) => value is Promise<unknown> = createTypeGuard<Promise<unknown>>('Promise');
+
+const isHTMLInputElement: (value: unknown) => value is HTMLInputElement = createTypeGuard<HTMLInputElement>('HTMLInputElement');
+
+const FUNCTION_FALLBACK_LABEL: string = '[function fallback]';
+
+const CANCEL_DELAY: number = 1000;
+
+const ESCAPE_MARK_KEY: string = 'web-launch-kit:escaped-at';
+
+const DEFAULT_ESCAPE_COOLDOWN: number = 3000;
+
+/* ----------------------------------------------------------------------------
+ * Module state
+ * ---------------------------------------------------------------------------- */
+
 let CLEANUP_INPUT_ELEMENT: null | (() => void) = null;
+
 let DEBUG: boolean = false;
+
 let APP_IN_FLIGHT: Promise<AppOpenedBy> | null = null;
+
+/* ----------------------------------------------------------------------------
+ * Functions
+ * ---------------------------------------------------------------------------- */
 
 function createTypeGuard<T>(tag: string): (value: unknown) => value is T {
     return function (value: unknown): value is T {
         return Object.prototype.toString.call(value) === '[object ' + tag + ']';
     }
 }
-
-const isURL: (value: unknown) => value is URL = createTypeGuard<URL>('URL');
-const isDOMException: (value: unknown) => value is DOMException = createTypeGuard<DOMException>('DOMException');
-const isArray: (value: unknown) => value is Array<unknown> = createTypeGuard<Array<unknown>>('Array');
-const isPromise: (value: unknown) => value is Promise<unknown> = createTypeGuard<Promise<unknown>>('Promise');
-const isHTMLInputElement: (value: unknown) => value is HTMLInputElement = createTypeGuard<HTMLInputElement>('HTMLInputElement');
 
 function isHTMLInputElementLike(value: unknown): value is HTMLInputElement {
     if (isHTMLInputElement(value)) return true;
@@ -763,12 +895,6 @@ function resolveFocusEventConfig(): FocusEventConfig {
     }
 }
 
-interface EventBinding {
-    configured: boolean;
-    target: EventTarget;
-    type: string;
-}
-
 function resolveEventBinding(config: EventConfig): EventBinding {
     return {
         configured: typeof config.target !== 'undefined' && typeof config.type !== 'undefined',
@@ -777,7 +903,10 @@ function resolveEventBinding(config: EventConfig): EventBinding {
     };
 }
 
-function openURL(tried: number, url: string, timeout: number, terminal: boolean = false): Promise<void> {
+function openURL(tried: number, url: string, timeout: number, behaviour: OpenURLBehaviour = {}): Promise<void> {
+    const nudge: boolean = behaviour.nudge !== false;
+    const unverified: boolean = behaviour.unverified === true;
+    const anchor_: boolean = behaviour.anchor === true;
     const config: FocusEventConfig = resolveFocusEventConfig();
     const top: WindowProxy = getTopmostWindow();
     const topDocument: Document = top.document;
@@ -796,7 +925,9 @@ function openURL(tried: number, url: string, timeout: number, terminal: boolean 
             return;
         }
 
-        if (isUserActivationActive() || tried === 0) {
+        // A top-level navigation is the most permissive route the engine offers:
+        // the anchor and iframe routes are the ones refused without a gesture.
+        if (!anchor_ && (isUserActivationActive() || isUserActivationSticky() || tried === 0)) {
             top.location.href = url;
         } else {
             try {
@@ -818,7 +949,7 @@ function openURL(tried: number, url: string, timeout: number, terminal: boolean 
 
         // The nudge iframe exists to poke custom schemes on engines that ignore a location
         // change; a page navigation needs none, and would fetch the same URL twice.
-        if (terminal) return;
+        if (!nudge) return;
 
         try {
             iframe = createHiddenElement('iframe');
@@ -839,7 +970,7 @@ function openURL(tried: number, url: string, timeout: number, terminal: boolean 
         }
     }
 
-    if (terminal) {
+    if (unverified) {
         return new Promise<void>(function (resolve: () => void, reject: () => void): void {
             try {
                 open();
@@ -945,8 +1076,71 @@ function openURL(tried: number, url: string, timeout: number, terminal: boolean 
     });
 }
 
-const FUNCTION_FALLBACK_LABEL: string = '[function fallback]';
-const CANCEL_DELAY: number = 1000;
+/**
+ * When this tab last escaped, and to where. Kept in `sessionStorage` because the
+ * escape navigates the page away: an in-memory flag dies with the document that
+ * set it, which is exactly the document that comes back in a reload loop.
+ *
+ * @remarks
+ * `sessionStorage` reaches back to IE8, but reading it throws outright under
+ * some privacy settings and sandboxed frames, so every access is guarded and a
+ * refusal simply means the cooldown is unavailable.
+ */
+function readEscapeMark(): {url: string; at: number} | null {
+    try {
+        const storage: Storage | undefined = GLOBAL.sessionStorage;
+
+        if (typeof storage === 'undefined') return null;
+
+        const raw: string | null = storage.getItem(ESCAPE_MARK_KEY);
+
+        if (raw === null) return null;
+
+        const split: number = raw.indexOf(' ');
+
+        if (split === -1) return null;
+
+        const at: number = parseInt(raw.substring(0, split), 10);
+
+        return isNaN(at) ? null : {at: at, url: raw.substring(split + 1)};
+    } catch (_: unknown) {
+        return null;
+    }
+}
+
+function writeEscapeMark(at: number, url: string): void {
+    try {
+        const storage: Storage | undefined = GLOBAL.sessionStorage;
+
+        if (typeof storage !== 'undefined') storage.setItem(ESCAPE_MARK_KEY, String(at) + ' ' + url);
+    } catch (_: unknown) {
+    }
+}
+
+/**
+ * Whether this looks like the loop rather than a reader asking again.
+ *
+ * Every clause is a fact about what this tab did, and every uncertainty passes:
+ * a different URL passes, a missing clock passes, an engine that does not report
+ * activation passes. Only a same-URL escape moments after the last one, with the
+ * engine positively saying no gesture has been spent, is refused — which is the
+ * shape of a page that escaped, landed back on itself, and is escaping again on
+ * its own. A reader who presses something carries a transient activation and is
+ * never in this branch.
+ */
+function isEscapeLooping(url: string, cooldown: number): boolean {
+    if (cooldown <= 0) return false;
+    if (typeof NAVIGATOR === 'undefined' || typeof NAVIGATOR.userActivation === 'undefined') return false;
+    if (NAVIGATOR.userActivation.isActive) return false;
+
+    const mark: {url: string; at: number} | null = readEscapeMark();
+
+    if (mark === null || mark.url !== url) return false;
+
+    const since: number = new Date().getTime() - mark.at;
+
+    return since >= 0 && since < cooldown;
+}
 
 function createLaunchError(code: LaunchErrorCode, message: string, attempted: LaunchAttempt[]): LaunchError {
     const error: LaunchError = new Error(message) as LaunchError;
@@ -962,8 +1156,16 @@ function isWebURL(url: string): boolean {
     return /^https?:\/\//i.test(url);
 }
 
-function isTerminalCandidate(by: AppOpenedBy, url: string): boolean {
-    return (by === 'fallback' || by === 'store') && isWebURL(url);
+function candidateBehaviour(by: AppOpenedBy, url: string): OpenURLBehaviour {
+    // Arriving at a store or fallback page is the outcome itself: no app switch
+    // to wait for, and no second fetch of a page already being navigated to.
+    if ((by === 'fallback' || by === 'store') && isWebURL(url)) return {nudge: false, unverified: true};
+
+    // iOS opens the app for a link activation, not for a script assigning
+    // location, and nudging an https URL in an iframe only fetches it again.
+    if (by === 'universal') return {nudge: false, anchor: true};
+
+    return {};
 }
 
 function notifyAttempt(onAttempt: ((attempt: LaunchAttempt) => void) | undefined, attempt: LaunchAttempt): void {
@@ -1013,7 +1215,7 @@ function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout
                 return resolve(by);
             }
 
-            openURL(index, url, timeout, isTerminalCandidate(by, url))
+            openURL(index, url, timeout, candidateBehaviour(by, url))
                 .then(function (): void {
                     resolve(by);
                 })
@@ -1088,10 +1290,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             // scheme / packageName / fallback ⭢ intent
             if (allowIntent && typeof scheme !== 'undefined' && typeof intent === 'undefined') intent = createIntentURL(scheme, packageName, fallback);
 
-            // default android timeout
             if (typeof timeout === 'undefined') timeout = ANDROID_DEFAULT_TIMEOUT;
 
-            // intent ⭢ scheme ⭢ fallback ⭢ app store ⭢ web store
             if (allowIntent && typeof intent !== 'undefined' && canOpenIntent()) resolved.push(['intent', intent]);
             if (typeof scheme !== 'undefined' && allowScheme) resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
@@ -1117,13 +1317,10 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             language = option.ios.language;
             country = option.ios.country;
 
-            // bundle id ⭢ track id
             if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined') trackId = getTrackId(bundleId);
 
-            // default ios timeout
             if (typeof timeout === 'undefined') timeout = IOS_DEFAULT_TIMEOUT;
 
-            // universal ⭢ scheme ⭢ fallback ⭢ app store ⭢ web store
             if (typeof universal !== 'undefined' && canOpenUniversal(assumeAllowedInApp)) resolved.push(['universal', universal]);
             if (typeof scheme !== 'undefined' && allowScheme) resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
@@ -1146,13 +1343,10 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             language = option.windows.language;
             country = option.windows.country;
 
-            // package family name ⭢ product id
             if (typeof packageFamilyName !== 'undefined' && typeof productId === 'undefined') productId = getProductId(packageFamilyName, language, country);
 
-            // default windows timeout
             if (typeof timeout === 'undefined') timeout = WINDOWS_DEFAULT_TIMEOUT;
 
-            // scheme ⭢ fallback ⭢ app store ⭢ web store
             if (typeof scheme !== 'undefined') resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof productId !== 'undefined') {
@@ -1174,13 +1368,10 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             language = option.macos.language;
             country = option.macos.country;
 
-            // bundle id ⭢ track id
             if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined') trackId = getTrackId(bundleId);
 
-            // default macos timeout
             if (typeof timeout === 'undefined') timeout = MACOS_DEFAULT_TIMEOUT;
 
-            // scheme ⭢ fallback ⭢ app store ⭢ web store
             if (typeof scheme !== 'undefined') resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof trackId !== 'undefined') {
@@ -1431,7 +1622,7 @@ function parseIntentURL(intent: string): IntentInfo {
     return parsed;
 }
 
-function createIntentURL(scheme: string, packageName?: string, fallback?: string | (() => any)): string {
+function createIntentURL(scheme: string, packageName?: string, fallback?: string | (() => any) | null): string {
     const split: string[] = scheme.split('://');
     const prefix: string = split[0];
     const suffix: string = split[1];
@@ -1443,6 +1634,10 @@ function createIntentURL(scheme: string, packageName?: string, fallback?: string
     intent += '#Intent;scheme=' + prefix + ';' + 'action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;';
 
     if (typeof packageName !== 'undefined') intent += 'package=' + packageName + ';';
+    // `null` asks for no fallback at all. Omitting the key leaves a failed
+    // intent where it stands, which is the only safe answer when the only URL
+    // to fall back to is the page issuing the intent.
+    if (fallback === null) return intent + 'end';
     if (typeof fallback !== 'undefined' && typeof fallback === 'string') intent += 'S.browser_fallback_url=' + encodeURIComponent(fallback) + ';';
     else if (typeof packageName !== 'undefined') intent += 'S.browser_fallback_url=' + encodeURIComponent(createAppStoreURL(packageName, 'android')!) + ';';
 
@@ -1543,22 +1738,27 @@ function appendURLParameter(url: string, parameter: string): string {
     return base + (base.indexOf('?') === -1 ? '?' : '&') + parameter + hash;
 }
 
-function createEscapeWebviewURL(url: string): string | undefined {
+function createEscapeWebviewDoor(url: string): EscapeWebviewDoor | undefined {
     const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
 
     // KakaoTalk hands the URL to the system default browser via its own scheme
     // https://burndogfather.com/271
-    if (inAppBrowser === 'kakaotalk') return 'kakaotalk://web/openExternal?url=' + escapeURIComponentString(url);
+    if (inAppBrowser === 'kakaotalk') return {route: 'kakaotalk', url: 'kakaotalk://web/openExternal?url=' + escapeURIComponentString(url), observable: true};
 
     // LINE documents the `openExternalBrowser=1` query parameter for this exact purpose
     // https://developers.line.biz/en/docs/line-login/using-line-url-scheme/#opening-url-in-external-browser
-    if (inAppBrowser === 'line') return appendURLParameter(url, 'openExternalBrowser=1');
+    // The page navigates to itself either way, so an app that ignores the hint
+    // is indistinguishable from one that honours it: issued, never confirmed.
+    if (inAppBrowser === 'line') return {route: 'line', url: appendURLParameter(url, 'openExternalBrowser=1'), observable: false};
 
-    // Chrome is pinned because a bare VIEW intent can resolve right back into the hosting app; the original URL rides along as S.browser_fallback_url so a Chrome-less device stays in place instead of landing on the Play Store
-    if (PlatformKit.os.name === 'android' && canOpenIntent()) return createIntentURL(url, 'com.android.chrome', url);
+    // Chrome is pinned because a bare VIEW intent can resolve right back into the
+    // hosting app. No `S.browser_fallback_url`: the only URL there is to fall back
+    // to is this very page, and a webview that cannot open the intent would then
+    // reload it and escape again, without end.
+    if (PlatformKit.os.name === 'android' && canOpenIntent()) return {route: 'intent', url: createIntentURL(url, 'com.android.chrome', null), observable: true};
 
     // `x-safari-` prefixes the whole http(s) URL and always opens Safari — see canOpenXSafari for the version gate
-    if (PlatformKit.os.name === 'ios' && canOpenXSafari()) return 'x-safari-' + url;
+    if (PlatformKit.os.name === 'ios' && canOpenXSafari()) return {route: 'x-safari', url: 'x-safari-' + url, observable: true};
 
     return undefined;
 }
@@ -1641,6 +1841,26 @@ function flatten<T>(arrays: T[][]): T[] {
 
 function isUserActivationActive(): boolean {
     return typeof NAVIGATOR !== 'undefined' && typeof NAVIGATOR.userActivation !== 'undefined' && NAVIGATOR.userActivation.isActive;
+}
+
+/**
+ * Whether this document has ever been activated — including the activation a
+ * link click hands down to the page it opens, which is what separates "the
+ * reader tapped a link to get here" from "the reader typed the address". The
+ * engine's external-protocol gate reads the same state.
+ *
+ * @remarks
+ * A hint for choosing the route, never a verdict on whether to try: a
+ * top-level navigation to a scheme reaches the OS with no activation at all.
+ * Deliberately not polyfilled either — watching for clicks in this document
+ * cannot see an activation inherited from the navigation, so a hand-rolled flag
+ * would report `false` for the very case this exists to catch.
+ */
+function isUserActivationSticky(): boolean {
+    return typeof NAVIGATOR !== 'undefined'
+        && typeof NAVIGATOR.userActivation !== 'undefined'
+        && typeof NAVIGATOR.userActivation.hasBeenActive !== 'undefined'
+        && NAVIGATOR.userActivation.hasBeenActive;
 }
 
 function canShowDirectoryPicker(): boolean {
@@ -1849,6 +2069,10 @@ function walk(directory: FileSystemDirectoryHandle, basePath: string = ''): Prom
     });
 }
 
+/* ----------------------------------------------------------------------------
+ * The instance
+ * ---------------------------------------------------------------------------- */
+
 const LaunchKit: LaunchKitInstance = {
     SettingType: SettingType,
     version: packageJSON.version,
@@ -1876,6 +2100,13 @@ const LaunchKit: LaunchKitInstance = {
 
         get canEscapeWebview(): boolean {
             return canEscapeWebview();
+        },
+
+        get userActivation(): UserActivationState {
+            if (typeof NAVIGATOR === 'undefined' || typeof NAVIGATOR.userActivation === 'undefined') return 'unknown';
+            if (NAVIGATOR.userActivation.isActive) return 'active';
+
+            return NAVIGATOR.userActivation.hasBeenActive ? 'sticky' : 'none';
         },
 
         getTrackId: getTrackIdAsync,
@@ -2161,18 +2392,36 @@ const LaunchKit: LaunchKitInstance = {
         });
     },
 
-    escapeWebview(options: EscapeWebviewOptions = {}): Promise<void> {
-        if (!isInWebview()) return Promise.reject(new Error('Escaping the webview is not needed: the current environment is not an in-app browser or webview. (userAgent: "' + PlatformKit.userAgent + '")'));
+    escapeWebview(options: EscapeWebviewOptions = {}): Promise<EscapeWebviewResult> {
+        if (!isInWebview()) return Promise.reject(createLaunchError('not-in-webview', 'Escaping the webview is not needed: the current environment is not an in-app browser or webview. (userAgent: "' + PlatformKit.userAgent + '")', []));
 
         const url: string = typeof options.url !== 'undefined' ? stripURL(options.url) : getTopmostWindow().location.href;
 
-        if (!isWebURL(url)) return Promise.reject(new Error('Cannot escape the webview: only http(s) URLs can be reopened in an external browser. (url: "' + url + '")'));
+        if (!isWebURL(url)) return Promise.reject(createLaunchError('not-a-web-url', 'Cannot escape the webview: only http(s) URLs can be reopened in an external browser. (url: "' + url + '")', []));
 
-        const escape: string | undefined = createEscapeWebviewURL(url);
+        const door: EscapeWebviewDoor | undefined = createEscapeWebviewDoor(url);
 
-        if (typeof escape === 'undefined') return Promise.reject(new Error('Failed to escape the webview: no escape route is available in the current environment. (userAgent: "' + PlatformKit.userAgent + '")'));
+        if (typeof door === 'undefined') return Promise.reject(createLaunchError('no-escape-route', 'Failed to escape the webview: no escape route is available in the current environment. (userAgent: "' + PlatformKit.userAgent + '")', []));
 
-        return openURL(0, escape, getDefaultTimeout(), isWebURL(escape));
+        // Every door can land back on the page that opened it, and that page
+        // would open it again. See isEscapeLooping for what is and is not refused.
+        const cooldown: number = typeof options.cooldown === 'number' ? options.cooldown : DEFAULT_ESCAPE_COOLDOWN;
+
+        if (isEscapeLooping(url, cooldown)) {
+            return Promise.reject(createLaunchError('escape-cooldown', 'Refusing to escape the webview again: this tab escaped to the same URL moments ago with no gesture since, so the reopened page landed back here. (route: "' + door.route + '")', []));
+        }
+
+        writeEscapeMark(new Date().getTime(), url);
+
+        const result: EscapeWebviewResult = {route: door.route, url: door.url, verified: door.observable};
+
+        return openURL(0, door.url, getDefaultTimeout(), {nudge: door.observable, unverified: !door.observable})
+            .then(function (): EscapeWebviewResult {
+                return result;
+            }, function (): never {
+                // openURL rejects bare, leaving the caller with `undefined`.
+                throw createLaunchError('escape-failed', 'The escape was issued and the page never left. (route: "' + door.route + '", url: "' + door.url + '")', []);
+            });
     },
 }
 

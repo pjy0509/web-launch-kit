@@ -37,6 +37,7 @@ export interface GlobalLike {
     window?: WindowProxy;
     top?: WindowProxy | null;
     localStorage?: Storage;
+    sessionStorage?: Storage;
     fetch?: (input: string) => Promise<Response>;
     cordova?: CordovaLike;
     Map?: MapLikeConstructor;
