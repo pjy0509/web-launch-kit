@@ -1,4 +1,4 @@
-import LocaleKit from "web-locale-kit";
+import LocaleKit, {type LocaleSubtags} from "web-locale-kit";
 import {getGlobal, GlobalLike, MapLike} from "./get-global";
 
 const GLOBAL: GlobalLike = getGlobal();
@@ -31,10 +31,12 @@ const CACHE_PREFIX: string = 'web-launch-kit:';
 const TRACK_ID = 'track-id';
 const PRODUCT_ID = 'product-id';
 const TRACK_ID_CACHE_TTL: number = 1000 * 60 * 60;
+const ALPHA2_REGION_PATTERN: RegExp = /^[A-Z]{2}$/;
 
 function toCacheKey(mode: string, query: string): string {
     return CACHE_PREFIX + mode + ':' + query;
 }
+
 const idCache: IdCache = (function (): IdCache {
     let supportsLocalStorage: boolean;
 
@@ -190,32 +192,50 @@ function requestGet<T>(url: string, async: boolean = false): Promise<T | undefin
     }
 }
 
-function resolveGetProductIdURL(packageFamilyName: string): string {
-    const locales: readonly string[] = LocaleKit.languages;
-    let locale: string = 'en-US';
-    let country: string = 'US';
+/**
+ * Resolves the [languages, market] pair for the Microsoft display-catalog lookup.
+ *
+ * Caller-provided values win outright — `country` as the market, `language` as the
+ * catalog language. Whatever is missing is filled from the other side and then the
+ * environment: a missing market comes from the region of `language` (explicit region
+ * subtag first, then the likely region via `LocaleKit.maximize` — which degrades to
+ * plain parsing below `Intl.Locale`, IE 9–11 included), then from the detected
+ * `LocaleKit.language` the same way. Only alpha-2 regions qualify as markets — the
+ * catalog does not take UN M49 codes like `419`. `en-US` / `US` is the last resort,
+ * matching the API's own default storefront.
+ */
+function resolveMarket(language?: string, country?: string): [string, string] {
+    let locale: string | undefined = language;
+    let market: string | undefined;
 
-    for (let i: number = 0; i < locales.length; i++) {
-        const candidate: string = locales[i];
+    if (typeof country !== 'undefined' && ALPHA2_REGION_PATTERN.test(country.toUpperCase())) market = country.toUpperCase();
 
-        if (candidate.indexOf('-') === -1) continue;
+    if (typeof market === 'undefined') {
+        const source: string | undefined = typeof locale !== 'undefined'
+            ? locale
+            : (LocaleKit.language === null ? undefined : LocaleKit.language);
 
-        const subtags: string[] = candidate.split('-');
+        if (typeof source !== 'undefined') {
+            const maximized: LocaleSubtags | null = LocaleKit.maximize(source);
 
-        for (let j: number = 1; j < subtags.length; j++) {
-            const subtag: string = subtags[j];
-
-            if (/^[A-Za-z]{2}$/.test(subtag) || /^\d{3}$/.test(subtag)) {
-                locale = candidate;
-                country = subtag;
-                break;
-            }
+            if (maximized !== null && maximized.region !== null && ALPHA2_REGION_PATTERN.test(maximized.region)) market = maximized.region;
         }
-
-        if (locale === candidate) break;
     }
 
-    return 'https://displaycatalog.md.mp.microsoft.com/v7.0/products/lookup?value=' + encodeURIComponent(packageFamilyName) + '&market=' + encodeURIComponent(country) + '&languages=' + encodeURIComponent(locale) + '&alternateId=PackageFamilyName';
+    if (typeof locale === 'undefined' && LocaleKit.language !== null) locale = LocaleKit.language;
+
+    if (typeof locale === 'undefined') locale = 'en-US';
+    if (typeof market === 'undefined') market = 'US';
+
+    return [locale, market];
+}
+
+function resolveGetProductIdURL(packageFamilyName: string, language?: string, country?: string): string {
+    const resolved: [string, string] = resolveMarket(language, country);
+    const locale: string = resolved[0];
+    const market: string = resolved[1];
+
+    return 'https://displaycatalog.md.mp.microsoft.com/v7.0/products/lookup?value=' + encodeURIComponent(packageFamilyName) + '&market=' + encodeURIComponent(market) + '&languages=' + encodeURIComponent(locale) + '&alternateId=PackageFamilyName';
 }
 
 function resolveGetTrackIdURL(bundleId: string): string {
@@ -249,13 +269,13 @@ function parseGetTrackIdResponse(response: IOSAndMacOSLookupAppInfo | undefined)
     return '' + result.trackId;
 }
 
-export function getProductId(packageFamilyName: string): string | undefined {
+export function getProductId(packageFamilyName: string, language?: string, country?: string): string | undefined {
     const cache: string | undefined = idCache.get(PRODUCT_ID, packageFamilyName);
 
     if (typeof cache !== 'undefined') return cache;
 
     try {
-        const productId: string | undefined = parseGetProductIdResponse(requestGet<WindowsAppInfo>(resolveGetProductIdURL(packageFamilyName)));
+        const productId: string | undefined = parseGetProductIdResponse(requestGet<WindowsAppInfo>(resolveGetProductIdURL(packageFamilyName, language, country)));
 
         if (typeof productId === 'undefined') return undefined;
 
@@ -285,13 +305,13 @@ export function getTrackId(bundleId: string): string | undefined {
     }
 }
 
-export function getProductIdAsync(packageFamilyName: string): Promise<string | undefined> {
+export function getProductIdAsync(packageFamilyName: string, language?: string, country?: string): Promise<string | undefined> {
     const cache: string | undefined = idCache.get(PRODUCT_ID, packageFamilyName);
 
     if (typeof cache !== 'undefined') return Promise.resolve(cache);
 
     try {
-        return requestGet<WindowsAppInfo>(resolveGetProductIdURL(packageFamilyName), true)
+        return requestGet<WindowsAppInfo>(resolveGetProductIdURL(packageFamilyName, language, country), true)
             .then(parseGetProductIdResponse)
             .then(function (productId: string | undefined): string | undefined {
                 if (typeof productId === 'undefined') return undefined;

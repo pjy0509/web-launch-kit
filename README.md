@@ -35,7 +35,7 @@ The bundle is self-contained (OS/locale detection is inlined) — no peer script
 | `LaunchKit.filepicker(options?)` | `Promise<File[]>` | Pick files or a directory (File System Access API, with input fallback) |
 | `LaunchKit.setting(type?)` | `Promise<void>` | Open a system-settings pane where supported |
 | `LaunchKit.escapeWebview(options?)` | `Promise<void>` | Reopen a URL (the current page by default) in the external browser, escaping an in-app webview |
-| `LaunchKit.utils` | object | `canOpenIntent` / `canOpenUniversal` / `canOpenSetting` / `canEscapeWebview` getters, plus async `getTrackId` / `getProductId` |
+| `LaunchKit.utils` | object | `canOpenIntent` / `canOpenUniversal` / `canOpenSetting` / `canEscapeWebview` getters, plus async `getTrackId(bundleId)` / `getProductId(packageFamilyName, language?, country?)` |
 
 `AppOpenedBy` is one of: `"scheme"`, `"universal"`, `"intent"`, `"fallback"`, `"store"`.
 
@@ -90,13 +90,13 @@ named type: `AppOpenOptions`, `AndroidAppInfo`, `IOSAppInfo`, `WindowsAppInfo`,
 
 ```ts
 import LaunchKit, {
-    SettingType,
-    type AppOpenOptions,
-    type AppOpenedBy,
+  SettingType,
+  type AppOpenOptions,
+  type AppOpenedBy,
 } from 'web-launch-kit'
 
 const options: AppOpenOptions = {
-    ios: { universal: 'https://example.com/profile/42', bundleId: 'com.example.myapp' },
+  ios: { universal: 'https://example.com/profile/42', bundleId: 'com.example.myapp' },
 }
 
 const openedBy: AppOpenedBy = await LaunchKit.app(options)
@@ -384,6 +384,12 @@ the button on `utils.canEscapeWebview`.
   during page setup keeps `app()` from resolving the id inline. `app()` must run inside a
   user gesture, so when the id is missing it looks it up synchronously rather than awaiting
   and losing user activation. Passing `trackId` / `productId` directly skips it entirely.
+  `getProductId` also takes optional `language` / `country` to pin the Microsoft catalog
+  language and market — pass the same values you will give `app()`, since whether a lookup
+  succeeds can depend on the market and the pre-warmed cache should cover the same one.
+  When omitted, the market is derived the same way as the web-store country: explicit region
+  subtag first, then `Intl.Locale.maximize()` where the runtime supports it, then `en-US` / `US`.
+  `getTrackId` needs no locale — iTunes lookup is market-independent.
 - **Store-id lookups depend on remote APIs** (iTunes Lookup, Microsoft display catalog)
   and are cached for one hour; failures resolve to `undefined` rather than throwing.
 - **In-app browsers are gated per candidate.** Inside webviews that block launches

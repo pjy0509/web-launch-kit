@@ -241,13 +241,19 @@ interface LaunchKitUtils {
      * Looks up a Microsoft Store `ProductId` from a package family name (async, non-blocking).
      *
      * @param packageFamilyName - The Windows package family name.
+     * @param language - Overrides the catalog language (BCP-47 tag).
+     * @param country - Overrides the catalog market (alpha-2 region).
      * @returns The product id, or `undefined` if not found.
      *
      * @remarks
      * Uses `fetch` and caches results for one hour; failures resolve to `undefined`
-     * rather than throwing. Market and language are derived from the bundled locale detection.
+     * rather than throwing. When `country` is omitted it is derived from `language`
+     * (or the detected environment locale) — explicit region subtag first, then the
+     * likely region via `Intl.Locale.maximize()` where supported. Pass the same
+     * `language` / `country` you will give `app()` so the pre-warmed cache entry
+     * covers the same market.
      */
-    getProductId(packageFamilyName: string): Promise<string | undefined>;
+    getProductId(packageFamilyName: string, language?: string, country?: string): Promise<string | undefined>;
 }
 
 /**
@@ -528,6 +534,7 @@ const MACOS_DEFAULT_TIMEOUT: number = 750;
 const DEFAULT_TIMEOUT: number = 750;
 const GLOBAL: GlobalLike = getGlobal();
 const NAVIGATOR: Navigator | undefined = GLOBAL.navigator;
+const ALPHA2_REGION_PATTERN: RegExp = /^[A-Z]{2}$/;
 let CLEANUP_INPUT_ELEMENT: null | (() => void) = null;
 let DEBUG: boolean = false;
 let APP_IN_FLIGHT: Promise<AppOpenedBy> | null = null;
@@ -1115,7 +1122,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             country = option.windows.country;
 
             // package family name ⭢ product id
-            if (typeof packageFamilyName !== 'undefined' && typeof productId === 'undefined') productId = getProductId(packageFamilyName);
+            if (typeof packageFamilyName !== 'undefined' && typeof productId === 'undefined') productId = getProductId(packageFamilyName, language, country);
 
             // default windows timeout
             if (typeof timeout === 'undefined') timeout = WINDOWS_DEFAULT_TIMEOUT;
@@ -1472,14 +1479,15 @@ function extractRegion(tag: string): string | undefined {
 
     for (let i: number = 1; i < parts.length; i++) {
         if (/^[A-Za-z]{2}$/.test(parts[i])) return parts[i].toUpperCase();
-        if (/^\d{3}$/.test(parts[i])) return parts[i];
     }
 
     return undefined;
 }
 
 function resolveCountry(language?: string, country?: string): string | undefined {
-    if (typeof country !== 'undefined') return country.toUpperCase();
+    // Explicit country wins, but only alpha-2 qualifies — 'KOR' / '419' fall through to derivation,
+    // mirroring resolveMarket in get-id.ts so both files reject the same shapes
+    if (typeof country !== 'undefined' && ALPHA2_REGION_PATTERN.test(country.toUpperCase())) return country.toUpperCase();
     if (typeof language === 'undefined') return undefined;
 
     const region: string | undefined = extractRegion(language);
@@ -1493,7 +1501,7 @@ function resolveCountry(language?: string, country?: string): string | undefined
             if (typeof locale.maximize === 'function') {
                 const maximized: any = locale.maximize();
 
-                if (typeof maximized !== 'undefined' && maximized !== null && typeof maximized.region === 'string') return maximized.region.toUpperCase();
+                if (typeof maximized !== 'undefined' && maximized !== null && typeof maximized.region === 'string' && ALPHA2_REGION_PATTERN.test(maximized.region.toUpperCase())) return maximized.region.toUpperCase();
             }
         } catch (_: unknown) {
         }
