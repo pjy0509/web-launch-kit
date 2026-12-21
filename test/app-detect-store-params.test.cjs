@@ -98,11 +98,21 @@ const base = {
     console.log((consulted6 ? 'FAIL' : 'PASS'), 'off never asks');
     if (consulted6) process.exitCode = 1;
 
-    // 7) a hanging API settles as unknown within the cap; sequence proceeds.
-    const t0 = Date.now();
-    await run('hanging API is capped', {manifest: true}, (() => {
-        const o = {...base};
-        return o;
-    })(), (a) => a.length > 0);
-    // (relatedApps undefined → no API → plain path; the cap itself is covered by 3/4 timing)
+    // 7) a hanging API settles as unknown within the cap; the sequence proceeds unchanged.
+    const ctx7 = makeContext({manifest: true});
+    let asked7 = false;
+    ctx7.navigator.getInstalledRelatedApps = () => { asked7 = true; return new Promise(() => {}); };
+    const attempts7 = [];
+    const t7 = Date.now();
+    let first7 = -1;
+    try {
+        await (ctx7.LaunchKit.default || ctx7.LaunchKit).app({...base, onAttempt(a) {
+            if (first7 === -1) first7 = Date.now() - t7;
+            attempts7.push(a.by + ':' + a.detected);
+        }});
+    } catch (e) {}
+    const ok7 = asked7 && first7 >= 150 && first7 < 1000 && attempts7.length === 4
+        && attempts7.every((x) => /:timeout$/.test(x)) && attempts7.some((x) => /^store/.test(x));
+    console.log((ok7 ? 'PASS' : 'FAIL'), 'hanging API is capped |', first7 + 'ms to the first attempt |', attempts7.join(' > '));
+    if (!ok7) process.exitCode = 1;
 })();

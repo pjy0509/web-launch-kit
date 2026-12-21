@@ -22,6 +22,23 @@ export interface MapLikeConstructor {
     new<K, V>(): MapLike<K, V>;
 }
 
+// IE 8–9's cross-origin request object; IE 10 moved CORS onto XMLHttpRequest.
+export interface XDomainRequestLike {
+    onload: (() => void) | null;
+    onerror: (() => void) | null;
+    ontimeout: (() => void) | null;
+    onprogress: (() => void) | null;
+    readonly responseText: string;
+
+    open(method: string, url: string): void;
+
+    send(): void;
+}
+
+export interface XDomainRequestConstructor {
+    new(): XDomainRequestLike;
+}
+
 export interface DocumentLike extends Document {
     webkitVisibilityState?: 'hidden' | 'visible';
     mozVisibilityState?: 'hidden' | 'visible';
@@ -39,6 +56,8 @@ export interface GlobalLike {
     localStorage?: Storage;
     sessionStorage?: Storage;
     fetch?: (input: string) => Promise<Response>;
+    XMLHttpRequest?: typeof XMLHttpRequest;
+    XDomainRequest?: XDomainRequestConstructor;
     cordova?: CordovaLike;
     Map?: MapLikeConstructor;
     showOpenFilePicker?: (options?: unknown) => Promise<FileSystemFileHandle[]>;

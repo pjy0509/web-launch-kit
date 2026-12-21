@@ -1,5 +1,6 @@
-import LocaleKit, {type LocaleSubtags} from "web-locale-kit";
-import {getGlobal, GlobalLike, MapLike} from "./get-global";
+import LocaleKit from "web-locale-kit";
+import {getGlobal, GlobalLike, MapLike, XDomainRequestConstructor, XDomainRequestLike} from "./get-global";
+import {resolveRegion} from "./resolve-region";
 
 const GLOBAL: GlobalLike = getGlobal();
 
@@ -30,8 +31,7 @@ interface WindowsAppProduct {
 const CACHE_PREFIX: string = 'web-launch-kit:';
 const TRACK_ID = 'track-id';
 const PRODUCT_ID = 'product-id';
-const TRACK_ID_CACHE_TTL: number = 1000 * 60 * 60;
-const ALPHA2_REGION_PATTERN: RegExp = /^[A-Z]{2}$/;
+const ID_CACHE_TTL: number = 1000 * 60 * 60;
 
 function toCacheKey(mode: string, query: string): string {
     return CACHE_PREFIX + mode + ':' + query;
@@ -84,7 +84,7 @@ const idCache: IdCache = (function (): IdCache {
 
             set(mode: string, query: string, id: string): void {
                 try {
-                    (GLOBAL.localStorage as Storage).setItem(toCacheKey(mode, query), getNow() + TRACK_ID_CACHE_TTL + '|' + id);
+                    (GLOBAL.localStorage as Storage).setItem(toCacheKey(mode, query), getNow() + ID_CACHE_TTL + '|' + id);
                 } catch (_: unknown) {
                     return;
                 }
@@ -117,7 +117,7 @@ const idCache: IdCache = (function (): IdCache {
             },
 
             set(mode: string, query: string, id: string): void {
-                cache.set(toCacheKey(mode, query), getNow() + TRACK_ID_CACHE_TTL + '|' + id);
+                cache.set(toCacheKey(mode, query), getNow() + ID_CACHE_TTL + '|' + id);
             },
         }
     }
@@ -150,7 +150,7 @@ const idCache: IdCache = (function (): IdCache {
         },
 
         set(mode: string, query: string, id: string): void {
-            cache[toCacheKey(mode, query)] = getNow() + TRACK_ID_CACHE_TTL + '|' + id;
+            cache[toCacheKey(mode, query)] = getNow() + ID_CACHE_TTL + '|' + id;
         }
     }
 })();
@@ -164,77 +164,114 @@ function getNow(): number {
     return (new Date).getTime();
 }
 
-function requestGet<T>(url: string, async: true): Promise<T | undefined>;
-function requestGet<T>(url: string, async?: false): T | undefined;
-function requestGet<T>(url: string, async: boolean = false): Promise<T | undefined> | (T | undefined) {
-    if (typeof GLOBAL.fetch === 'function' && async) {
+function parseJSON<T>(text: string): T | undefined {
+    try {
+        return JSON.parse(text) as T;
+    } catch (_: unknown) {
+        return undefined;
+    }
+}
+
+// A new XMLHttpRequest that can reach another origin (IE 10+), else `undefined`.
+function createCrossOriginXHR(): XMLHttpRequest | undefined {
+    const XHR: typeof XMLHttpRequest | undefined = GLOBAL.XMLHttpRequest;
+
+    if (typeof XHR === 'undefined') return undefined;
+
+    try {
+        const xhr: XMLHttpRequest = new XHR();
+
+        return 'withCredentials' in xhr ? xhr : undefined;
+    } catch (_: unknown) {
+        return undefined;
+    }
+}
+
+// Blocking on purpose: `app()` looks an id up inside the gesture, where an `await` would lose it.
+function requestSync<T>(xhr: XMLHttpRequest, url: string): T | undefined {
+    try {
+        xhr.open('GET', url, false);
+        xhr.send();
+
+        if (xhr.status >= 200 && xhr.status < 300) return parseJSON<T>(xhr.responseText);
+    } catch (_: unknown) {
+    }
+
+    return undefined;
+}
+
+// `fetch`, else a cross-origin XMLHttpRequest (IE 10+), else XDomainRequest (IE 8–9, which
+// reaches an https endpoint only from an https page). Never rejects.
+function requestAsync<T>(url: string): Promise<T | undefined> {
+    if (typeof GLOBAL.fetch === 'function') {
         return GLOBAL.fetch(url)
-            .then(function (response: Response): Promise<any> {
-                return response.json();
+            .then(function (response: Response): Promise<T> | undefined {
+                return response.ok ? response.json() as Promise<T> : undefined;
             })
-            .catch(function (_: unknown): void {
+            .catch(function (_: unknown): undefined {
                 return undefined;
             });
-    } else {
-        try {
-            const xhr: XMLHttpRequest = new XMLHttpRequest();
-
-            xhr.open('GET', url, async);
-            xhr.send();
-
-            const status: number = xhr.status;
-
-            if (status >= 200 && status < 300) return JSON.parse(xhr.response);
-            return undefined;
-        } catch (_: unknown) {
-            return undefined;
-        }
     }
+
+    return new Promise<T | undefined>(function (resolve: (value: T | undefined) => void): void {
+        try {
+            const xhr: XMLHttpRequest | undefined = createCrossOriginXHR();
+
+            if (typeof xhr !== 'undefined') {
+                xhr.onreadystatechange = function (): void {
+                    if (xhr.readyState !== 4) return;
+
+                    resolve(xhr.status >= 200 && xhr.status < 300 ? parseJSON<T>(xhr.responseText) : undefined);
+                };
+                xhr.open('GET', url, true);
+                xhr.send();
+
+                return;
+            }
+
+            const XDR: XDomainRequestConstructor | undefined = GLOBAL.XDomainRequest;
+
+            if (typeof XDR !== 'undefined') {
+                const xdr: XDomainRequestLike = new XDR();
+
+                xdr.onload = function (): void {
+                    resolve(parseJSON<T>(xdr.responseText));
+                };
+                xdr.onerror = xdr.ontimeout = function (): void {
+                    resolve(undefined);
+                };
+                xdr.onprogress = function (): void {
+                };
+                xdr.open('GET', url);
+                xdr.send();
+
+                return;
+            }
+        } catch (_: unknown) {
+        }
+
+        resolve(undefined);
+    });
 }
 
 /**
  * Resolves the [languages, market] pair for the Microsoft display-catalog lookup.
  *
- * Caller-provided values win outright — `country` as the market, `language` as the
- * catalog language. Whatever is missing is filled from the other side and then the
- * environment: a missing market comes from the region of `language` (explicit region
- * subtag first, then the likely region via `LocaleKit.maximize` — which degrades to
- * plain parsing below `Intl.Locale`, IE 9–11 included), then from the detected
- * `LocaleKit.language` the same way. Only alpha-2 regions qualify as markets — the
- * catalog does not take UN M49 codes like `419`. `en-US` / `US` is the last resort,
- * matching the API's own default storefront.
+ * `language` falls back to the detected `LocaleKit.language`, then `en-US`. The market is
+ * {@link resolveRegion} of `country` and that language, else `US`, the catalog's own default.
  */
 function resolveMarket(language?: string, country?: string): [string, string] {
     let locale: string | undefined = language;
-    let market: string | undefined;
-
-    if (typeof country !== 'undefined' && ALPHA2_REGION_PATTERN.test(country.toUpperCase())) market = country.toUpperCase();
-
-    if (typeof market === 'undefined') {
-        const source: string | undefined = typeof locale !== 'undefined'
-            ? locale
-            : (LocaleKit.language === null ? undefined : LocaleKit.language);
-
-        if (typeof source !== 'undefined') {
-            const maximized: LocaleSubtags | null = LocaleKit.maximize(source);
-
-            if (maximized !== null && maximized.region !== null && ALPHA2_REGION_PATTERN.test(maximized.region)) market = maximized.region;
-        }
-    }
 
     if (typeof locale === 'undefined' && LocaleKit.language !== null) locale = LocaleKit.language;
-
     if (typeof locale === 'undefined') locale = 'en-US';
-    if (typeof market === 'undefined') market = 'US';
 
-    return [locale, market];
+    const market: string | undefined = resolveRegion(locale, country);
+
+    return [locale, typeof market === 'undefined' ? 'US' : market];
 }
 
-function resolveGetProductIdURL(packageFamilyName: string, language?: string, country?: string): string {
-    const resolved: [string, string] = resolveMarket(language, country);
-    const locale: string = resolved[0];
-    const market: string = resolved[1];
-
+function resolveGetProductIdURL(packageFamilyName: string, locale: string, market: string): string {
     return 'https://displaycatalog.md.mp.microsoft.com/v7.0/products/lookup?value=' + encodeURIComponent(packageFamilyName) + '&market=' + encodeURIComponent(market) + '&languages=' + encodeURIComponent(locale) + '&alternateId=PackageFamilyName';
 }
 
@@ -243,104 +280,117 @@ function resolveGetTrackIdURL(bundleId: string): string {
 }
 
 function parseGetProductIdResponse(response: WindowsAppInfo | undefined): string | undefined {
-    if (typeof response === 'undefined') return undefined;
+    if (typeof response === 'undefined' || response === null) return undefined;
 
     let product: WindowsAppProduct | undefined | null = undefined;
 
-    if (typeof response.Products !== 'undefined') product = response.Products[0];
+    if (typeof response.Products !== 'undefined' && response.Products !== null) product = response.Products[0];
     else if (typeof response.Product !== 'undefined') product = response.Product;
 
-    if (typeof product === 'undefined' || product === null) return undefined;
+    if (typeof product === 'undefined' || product === null || typeof product.ProductId !== 'string') return undefined;
 
     return product.ProductId;
 }
 
 function parseGetTrackIdResponse(response: IOSAndMacOSLookupAppInfo | undefined): string | undefined {
-    if (typeof response === 'undefined' || typeof response.results === 'undefined') return undefined;
+    if (typeof response === 'undefined' || response === null || typeof response.results === 'undefined' || response.results === null) return undefined;
 
-    const results: IOSAndMacOSLookupAppResult[] = response.results;
+    const result: IOSAndMacOSLookupAppResult | undefined = response.results[0];
 
-    if (results.length === 0) return undefined;
-
-    const result: IOSAndMacOSLookupAppResult = results[0];
-
-    if (typeof result === 'undefined') return undefined;
+    if (typeof result === 'undefined' || result === null || typeof result.trackId === 'undefined') return undefined;
 
     return '' + result.trackId;
 }
 
-export function getProductId(packageFamilyName: string, language?: string, country?: string): string | undefined {
-    const cache: string | undefined = idCache.get(PRODUCT_ID, packageFamilyName);
+/**
+ * A lookup that found nothing, kept in memory only so the blocking lookup inside `app()`
+ * is not repeated on every call. A reload asks again.
+ */
+const MISSES: Record<string, number> = Object.create(null);
 
-    if (typeof cache !== 'undefined') return cache;
+function hasMissed(mode: string, query: string): boolean {
+    const key: string = toCacheKey(mode, query);
+    const expiry: number | undefined = MISSES[key];
+
+    if (typeof expiry === 'undefined') return false;
+    if (expiry >= getNow()) return true;
+
+    delete MISSES[key];
+
+    return false;
+}
+
+function remember(mode: string, query: string, id: string | undefined): void {
+    if (typeof id === 'undefined') MISSES[toCacheKey(mode, query)] = getNow() + ID_CACHE_TTL;
+    else idCache.set(mode, query, id);
+}
+
+function lookupSync<R>(mode: string, query: string, url: string, parse: (response: R | undefined) => string | undefined): string | undefined {
+    const cached: string | undefined = idCache.get(mode, query);
+
+    if (typeof cached !== 'undefined') return cached;
+    if (hasMissed(mode, query)) return undefined;
+
+    // IE 9: nothing is asked and no miss kept, so `utils.*` can still find the id by XDomainRequest.
+    const xhr: XMLHttpRequest | undefined = createCrossOriginXHR();
+
+    if (typeof xhr === 'undefined') return undefined;
+
+    let id: string | undefined;
 
     try {
-        const productId: string | undefined = parseGetProductIdResponse(requestGet<WindowsAppInfo>(resolveGetProductIdURL(packageFamilyName, language, country)));
-
-        if (typeof productId === 'undefined') return undefined;
-
-        idCache.set(PRODUCT_ID, packageFamilyName, productId);
-
-        return productId;
+        id = parse(requestSync<R>(xhr, url));
     } catch (_: unknown) {
-        return undefined;
+        id = undefined;
     }
+
+    remember(mode, query, id);
+
+    return id;
+}
+
+function lookupAsync<R>(mode: string, query: string, url: string, parse: (response: R | undefined) => string | undefined): Promise<string | undefined> {
+    const cached: string | undefined = idCache.get(mode, query);
+
+    if (typeof cached !== 'undefined') return Promise.resolve(cached);
+    if (hasMissed(mode, query)) return Promise.resolve(undefined);
+
+    return requestAsync<R>(url).then(function (response: R | undefined): string | undefined {
+        let id: string | undefined;
+
+        try {
+            id = parse(response);
+        } catch (_: unknown) {
+            id = undefined;
+        }
+
+        remember(mode, query, id);
+
+        return id;
+    });
+}
+
+// A product can be listed in one market and not another, so its entry is kept per market.
+function productQuery(packageFamilyName: string, market: string): string {
+    return market + ':' + packageFamilyName;
+}
+
+export function getProductId(packageFamilyName: string, language?: string, country?: string): string | undefined {
+    const resolved: [string, string] = resolveMarket(language, country);
+
+    return lookupSync<WindowsAppInfo>(PRODUCT_ID, productQuery(packageFamilyName, resolved[1]), resolveGetProductIdURL(packageFamilyName, resolved[0], resolved[1]), parseGetProductIdResponse);
 }
 
 export function getTrackId(bundleId: string): string | undefined {
-    const cache: string | undefined = idCache.get(TRACK_ID, bundleId);
-
-    if (typeof cache !== 'undefined') return cache;
-
-    try {
-        const trackId: string | undefined = parseGetTrackIdResponse(requestGet<IOSAndMacOSLookupAppInfo>(resolveGetTrackIdURL(bundleId)));
-
-        if (typeof trackId === 'undefined') return undefined;
-
-        idCache.set(TRACK_ID, bundleId, trackId);
-
-        return trackId;
-    } catch (_: unknown) {
-        return undefined;
-    }
+    return lookupSync<IOSAndMacOSLookupAppInfo>(TRACK_ID, bundleId, resolveGetTrackIdURL(bundleId), parseGetTrackIdResponse);
 }
 
 export function getProductIdAsync(packageFamilyName: string, language?: string, country?: string): Promise<string | undefined> {
-    const cache: string | undefined = idCache.get(PRODUCT_ID, packageFamilyName);
+    const resolved: [string, string] = resolveMarket(language, country);
 
-    if (typeof cache !== 'undefined') return Promise.resolve(cache);
-
-    try {
-        return requestGet<WindowsAppInfo>(resolveGetProductIdURL(packageFamilyName, language, country), true)
-            .then(parseGetProductIdResponse)
-            .then(function (productId: string | undefined): string | undefined {
-                if (typeof productId === 'undefined') return undefined;
-
-                idCache.set(PRODUCT_ID, packageFamilyName, productId);
-
-                return productId;
-            });
-    } catch (_: unknown) {
-        return Promise.resolve(undefined);
-    }
+    return lookupAsync<WindowsAppInfo>(PRODUCT_ID, productQuery(packageFamilyName, resolved[1]), resolveGetProductIdURL(packageFamilyName, resolved[0], resolved[1]), parseGetProductIdResponse);
 }
 
 export function getTrackIdAsync(bundleId: string): Promise<string | undefined> {
-    const cache: string | undefined = idCache.get(TRACK_ID, bundleId);
-
-    if (typeof cache !== 'undefined') return Promise.resolve(cache);
-
-    try {
-        return requestGet<IOSAndMacOSLookupAppInfo>(resolveGetTrackIdURL(bundleId), true)
-            .then(parseGetTrackIdResponse)
-            .then(function (trackId: string | undefined): string | undefined {
-                if (typeof trackId === 'undefined') return undefined;
-
-                idCache.set(TRACK_ID, bundleId, trackId);
-
-                return trackId;
-            });
-    } catch (_: unknown) {
-        return Promise.resolve(undefined);
-    }
+    return lookupAsync<IOSAndMacOSLookupAppInfo>(TRACK_ID, bundleId, resolveGetTrackIdURL(bundleId), parseGetTrackIdResponse);
 }

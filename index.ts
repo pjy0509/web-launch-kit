@@ -5,6 +5,7 @@ import {createHiddenElement} from "./utils/create-hidden-element";
 import {getProductId, getProductIdAsync, getTrackId, getTrackIdAsync} from "./utils/get-id";
 import {getTopmostWindow} from "./utils/get-topmost-window";
 import {DocumentLike, getGlobal, GlobalLike} from "./utils/get-global";
+import {resolveRegion} from "./utils/resolve-region";
 
 /* ----------------------------------------------------------------------------
  * Types
@@ -142,6 +143,12 @@ interface IntentInfo {
 
 export declare interface AppInfo {
     scheme?: URLCandidate;
+    /**
+     * Tried after the app candidates and before the store. An http(s) URL
+     * replaces the page and ends the sequence: the store candidates after it
+     * never run. A function is called; returning resolves `'fallback'`,
+     * throwing moves on to the store.
+     */
     fallback?: URLCandidateOrFallback;
     timeout?: number;
     allowAppStore?: boolean;
@@ -190,19 +197,23 @@ export declare interface AppOpenOptions {
     macos?: MacOSAppInfo;
     onAttempt?: (attempt: LaunchAttempt) => void;
     /**
-     * Whether to ask `navigator.getInstalledRelatedApps()` before the try
-     * sequence (Android Chrome; needs a `<link rel="manifest">` naming the app
-     * in `related_applications`, and the app's assetlinks naming this origin).
+     * Whether to ask `navigator.getInstalledRelatedApps()` before the candidates
+     * (Android; needs a `<link rel="manifest">` naming the app in
+     * `related_applications`, the app's assetlinks naming this origin, and a
+     * package name: `packageName`, or `package=` in `intent`). An answer later
+     * than 200 ms is ignored.
      *
      * - `'auto'` (default): only a positive answer is trusted — a confirmed
-     *   install drops the store candidates. An empty answer changes nothing,
-     *   because an app whose assetlinks does not name this origin reads as
-     *   absent even when installed.
+     *   install drops the store candidates. An empty answer changes nothing:
+     *   an app whose assetlinks does not name this origin reads as absent even
+     *   when installed.
      * - `'strict'`: an empty answer is trusted as "not installed" — the
-     *   scheme/intent candidates are dropped and the store opens without the
-     *   timeout wait. Only for pages whose apps verifiably declare this
-     *   origin in assetlinks.
+     *   scheme/intent candidates are dropped and the next candidate (the
+     *   fallback or the store) opens without the timeout wait. Only for pages
+     *   whose apps verifiably declare this origin in assetlinks.
      * - `'off'`: never ask.
+     *
+     * Nothing is dropped where it would leave no candidate.
      */
     detectInstalled?: 'auto' | 'strict' | 'off';
 }
@@ -264,9 +275,10 @@ interface LaunchKitUtils {
      * Whether Android `intent://` links can launch apps in the current browser.
      *
      * @remarks
-     * `false` outside Android, for browsers with known intent regressions
-     * (certain Firefox/Opera ranges), and inside in-app browsers where intent
-     * cannot launch (Facebook, Instagram, TikTok, WeChat, QQ, Qzone, Baidu, Weibo).
+     * `false` outside Android; in Firefox below 41, 59–68.10, 80–81 and 96–106, in
+     * Opera below 14 and in Samsung Internet from 17.0.1.69 to below 17.0.7.34; and inside in-app browsers where an intent cannot launch: WeChat,
+     * QQ, Qzone, Baidu, Weibo, Facebook, Instagram, TikTok, and a user agent with
+     * `ultralite app_version/`.
      */
     get canOpenIntent(): boolean;
 
@@ -285,7 +297,8 @@ interface LaunchKitUtils {
      * Whether {@link LaunchKitInstance.setting} can open settings on this platform.
      *
      * @remarks
-     * `false` on iOS, on Windows below 10, and on macOS below 10.10.
+     * `false` on iOS, on Android where {@link canOpenIntent} is `false`, on Windows
+     * below 10, on macOS below 10.10, and on an undetected OS.
      */
     get canOpenSetting(): boolean;
 
@@ -316,9 +329,10 @@ interface LaunchKitUtils {
      * @returns The numeric track id as a string, or `undefined` if not found.
      *
      * @remarks
-     * Uses `fetch` and caches results for one hour; failures resolve to `undefined`
-     * rather than throwing. The synchronous `getTrackId` named export exists for internal
-     * use but blocks the main thread.
+     * Asks the iTunes Lookup API with `fetch`, else `XMLHttpRequest`, else `XDomainRequest`
+     * (IE 9, from an https page only). A found id is kept for one hour in `localStorage`
+     * (in memory where storage is unusable); a miss is kept in memory for one hour.
+     * Never rejects: a failure resolves `undefined`.
      */
     getTrackId(bundleId: string): Promise<string | undefined>;
 
@@ -331,12 +345,11 @@ interface LaunchKitUtils {
      * @returns The product id, or `undefined` if not found.
      *
      * @remarks
-     * Uses `fetch` and caches results for one hour; failures resolve to `undefined`
-     * rather than throwing. When `country` is omitted it is derived from `language`
-     * (or the detected environment locale) — explicit region subtag first, then the
-     * likely region via `Intl.Locale.maximize()` where supported. Pass the same
-     * `language` / `country` you will give `app()` so the pre-warmed cache entry
-     * covers the same market.
+     * Asks the Microsoft display catalog the same way as {@link getTrackId}, and keeps the
+     * answer per market. The market is `country` when it is alpha-2, else the region of
+     * `language` (the detected language when omitted) or its likely region
+     * (`LocaleKit.maximize`), else `US`. Pass the same `language` / `country` as the
+     * `app()` call, so the kept id covers the same market.
      */
     getProductId(packageFamilyName: string, language?: string, country?: string): Promise<string | undefined>;
 }
@@ -344,58 +357,40 @@ interface LaunchKitUtils {
 /**
  * Launcher for external apps and communication intents from the web.
  *
- * Opens installed apps via deep links / custom schemes, Android `intent://` URLs,
- * and iOS universal links — trying each candidate in order until one succeeds, with
- * App Store / web-store fallbacks. Also covers `tel`, `sms`, `mailto`, a file picker,
- * and system-settings deep links.
+ * Opens installed apps via custom schemes, Android `intent://` URLs and iOS
+ * universal links, trying each candidate in order, with a fallback and App Store /
+ * web-store candidates after them. Also covers `tel`, `sms`, `mailto`, maps, a file
+ * picker, system-settings panes, and leaving an in-app browser.
  *
  * @remarks
- * App-opening relies on focus/visibility heuristics with per-OS timeouts; results
- * indicate a candidate was attempted and the page appeared to background, not a hard
- * confirmation of launch. Deep links need a real user gesture — call these methods
- * from within a click/tap handler, or universal links and custom schemes fall back
- * to the web instead of opening the app.
+ * App-opening relies on focus/visibility heuristics with per-OS timeouts; a resolved
+ * route means a candidate was attempted and the page appeared to background, not a
+ * confirmed launch. Call these methods from a click or tap handler: user activation
+ * picks the route a candidate is fired by.
  *
  * @example
  * ```ts
  * const openedBy = await LaunchKit.app({
  *      android: {
- *          scheme: 'ms-excel://',
- *          packageName: 'com.microsoft.office.excel',
- *          intent: 'intent://#Intent;scheme=ms-excel;package=com.microsoft.office.excel;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.microsoft.office.excel;end',
- *          fallback: 'https://www.microsoft.com/ko-kr/microsoft-365/excel',
+ *          scheme: 'myapp://profile/42',
+ *          packageName: 'com.example.myapp',
  *          allowAppStore: true,
- *          allowWebStore: false,
- *          timeout: 1000,
  *      },
  *      ios: {
- *          scheme: 'ms-excel://',
- *          bundleId: 'com.microsoft.Office.Excel',
- *          trackId: '586683407',
- *          universal: 'https://1drv.ms/x/c/7f3d9a02c81b4e65/IQBk2wYfN8pTQ5vHmR9xLzUcAeXtP0jWnK4oD3iFgZs7bQY?e=Rk9mZ2',
- *          fallback: 'https://www.microsoft.com/ko-kr/microsoft-365/excel',
+ *          universal: 'https://example.com/profile/42',
+ *          scheme: 'myapp://profile/42',
+ *          bundleId: 'com.example.myapp',
  *          allowAppStore: true,
- *          allowWebStore: false,
- *          timeout: 2000,
  *      },
  *      windows: {
- *          scheme: 'ms-excel://',
- *          packageFamilyName: 'Microsoft.Office.Desktop_8wekyb3d8bbwe',
- *          productId: 'cfq7ttc0pr28',
- *          fallback: 'https://www.microsoft.com/ko-kr/microsoft-365/excel',
+ *          scheme: 'myapp://profile/42',
+ *          productId: '9NCB4Z0TZ6RR',
  *          allowAppStore: true,
- *          allowWebStore: false,
- *          timeout: 750,
  *      },
  *      macos: {
- *          scheme: 'ms-excel://',
- *          bundleId: 'com.microsoft.Excel',
- *          trackId: '462058435',
- *          fallback: 'https://www.microsoft.com/ko-kr/microsoft-365/excel',
- *          allowAppStore: true,
- *          allowWebStore: false,
- *          timeout: 750,
- *      }
+ *          scheme: 'myapp://profile/42',
+ *          fallback: 'https://example.com/download',
+ *      },
  * });
  * ```
  */
@@ -411,15 +406,16 @@ export interface LaunchKitInstance {
     readonly SettingType: typeof SettingType;
 
     /**
-     * Pauses on a `debugger` statement before each launch attempt. Defaults to `false`.
+     * Pauses on a `debugger` statement before each attempt judged by app-switch detection.
+     * Defaults to `false`.
      *
      * @remarks
      * Calling a launch method from the DevTools console leaves the page without focus and
      * without user activation, so the attempt fails and app-switch detection cannot work.
-     * Neither can be restored programmatically. With this on, execution pauses before the
-     * navigation and pressing resume hands both back, so a console-driven test behaves like
-     * a real tap. Leave it off outside that workflow — every launch method routes through
-     * the same place.
+     * With this on, execution pauses before the navigation and pressing resume hands both
+     * back, so a console-driven test behaves like a real tap. It pauses in every method,
+     * once per such attempt; an http(s) fallback or web-store page and LINE's escape open
+     * without a pause.
      *
      * @example
      * ```ts
@@ -446,9 +442,13 @@ export interface LaunchKitInstance {
      * @remarks
      * Candidates are ordered per platform (e.g. iOS: universal → scheme → fallback →
      * store). A resolved value means that route was attempted and the page backgrounded,
-     * not a guaranteed launch. Rejects when the OS is undetected or no candidate can be
-     * built for it. `bundleId` / `packageFamilyName` are resolved to a store id via a
-     * blocking lookup when the store fallback is needed.
+     * not a guaranteed launch; an http(s) fallback or web-store page resolves as soon as
+     * it is opened, and ends the sequence. While a call is pending, another call returns
+     * the same promise. Rejects with a {@link LaunchError}: `unsupported-os`,
+     * `no-candidates` or `all-failed`. A missing `trackId` / `productId` is looked up from
+     * `bundleId` / `packageFamilyName` with a blocking request, only when a store
+     * candidate is allowed. IE 9 makes none: pass the id, or call `utils.getTrackId` /
+     * `utils.getProductId` first.
      */
     app(options?: AppOpenOptions): Promise<AppOpenedBy>;
 
@@ -456,7 +456,8 @@ export interface LaunchKitInstance {
      * Opens the dialer with a `tel:` URL.
      *
      * @param options - The recipient number in `to`.
-     * @returns Resolves once the launch attempt settles.
+     * @returns Resolves when the page appears to background; rejects with a
+     * {@link LaunchError} `all-failed` when it does not within the OS timeout.
      *
      * @remarks
      * Per RFC 3966, `+` is preserved and visual separators (spaces, dashes, dots,
@@ -468,7 +469,8 @@ export interface LaunchKitInstance {
      * Opens the SMS composer with an `sms:` URL.
      *
      * @param options - One or more recipients in `to`, and an optional `body`.
-     * @returns Resolves once the launch attempt settles.
+     * @returns Resolves when the page appears to background; rejects with a
+     * {@link LaunchError} `all-failed` when it does not within the OS timeout.
      *
      * @remarks
      * Body prefill uses OS-specific delimiters (`?`/`&`/`;`); iOS 7 in particular cannot
@@ -480,7 +482,8 @@ export interface LaunchKitInstance {
      * Opens the mail composer with a `mailto:` URL.
      *
      * @param options - `to` / `cc` / `bcc` (each a string or array), plus optional `subject` and `body`.
-     * @returns Resolves once the launch attempt settles.
+     * @returns Resolves when the page appears to background; rejects with a
+     * {@link LaunchError} `all-failed` when it does not within the OS timeout.
      *
      * @remarks
      * Encodes fields per RFC 6068. The body's line breaks are normalized to CRLF.
@@ -492,14 +495,15 @@ export interface LaunchKitInstance {
      * the current OS and falling back to Google Maps on the web.
      *
      * @param options - The map intent: a `query`, a `coordinate`, or `directions`, plus optional `zoom` / `label`.
-     * @returns Resolves once a map URL opens, or rejects when every candidate fails.
+     * @returns The route that opened the map: `'scheme'` or `'fallback'`; rejects with an
+     * `all-failed` {@link LaunchError} when every candidate fails.
      *
      * @remarks
      * Takes an intent rather than a URL and generates the per-OS form: `maps://` on
      * iOS/macOS, `geo:` on Android, `bingmaps:` on Windows, with a Google Maps web URL
      * as the shared fallback. Android's `geo:` scheme has no standard directions support,
-     * so routes are only expressed through the Google Maps fallback. On Windows the native
-     * Maps app was discontinued, so `bingmaps:` usually fails and the web fallback takes over.
+     * so on Android a route opens the Google Maps URL alone. On Windows the native Maps
+     * app was discontinued, so `bingmaps:` usually fails and the web fallback takes over.
      * `label` renders a named pin on iOS/macOS/Windows; it is ignored on Android,
      * where non-Google `geo:` handlers misread the labelled form as a search query.
      *
@@ -534,12 +538,13 @@ export interface LaunchKitInstance {
      * Opens a system-settings pane where the platform supports it.
      *
      * @param type - The settings pane to open; defaults to {@link SettingType.General}.
-     * @returns Resolves once the launch attempt settles.
+     * @returns Resolves when the page appears to background; rejects with an `Error` where
+     * {@link LaunchKitUtils.canOpenSetting} is `false` and when no settings URL opens.
      *
      * @remarks
-     * Not supported on iOS (settings schemes are private API) and rejects there, and on
-     * Windows below 10 / macOS below 10.10. Some Android panes fall back to the general
-     * settings screen on older API levels; macOS 13+ uses the newer System Settings schema.
+     * Not supported on iOS (settings schemes are private API), on Windows below 10 and on
+     * macOS below 10.10. Some Android panes fall back to the general settings screen on
+     * older API levels; macOS 13+ uses the newer System Settings schema.
      */
     setting(type?: SettingType): Promise<void>;
 
@@ -547,7 +552,9 @@ export interface LaunchKitInstance {
      * Escapes an in-app browser (webview) by reopening a URL in the external default browser.
      *
      * @param options - The `url` to reopen; defaults to the current page URL.
-     * @returns Resolves once the escape attempt settles.
+     * @returns The route used, the URL opened, and whether leaving was observed; rejects
+     * with a {@link LaunchError}: `not-in-webview`, `not-a-web-url`, `no-escape-route`,
+     * `escape-cooldown` or `escape-failed`.
      *
      * @remarks
      * Picks the route for the current environment: KakaoTalk's `kakaotalk://web/openExternal`
@@ -674,8 +681,6 @@ const DEFAULT_TIMEOUT: number = 750;
 const GLOBAL: GlobalLike = getGlobal();
 
 const NAVIGATOR: Navigator | undefined = GLOBAL.navigator;
-
-const ALPHA2_REGION_PATTERN: RegExp = /^[A-Z]{2}$/;
 
 const isURL: (value: unknown) => value is URL = createTypeGuard<URL>('URL');
 
@@ -1266,6 +1271,12 @@ function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout
     });
 }
 
+// A `tel:` / `sms:` / `mailto:` URL as a one-candidate run, so a failure is a `LaunchError` (`all-failed`) as in `app()`.
+function openIntent(url: string, failure: string): Promise<void> {
+    return runCandidates([['scheme', url]], getDefaultTimeout(), undefined, failure).then(function (): void {
+    });
+}
+
 // getInstalledRelatedApps answers in single-digit milliseconds when it works;
 // the cap only exists so a browser that never settles cannot stall the launch.
 const DETECT_INSTALLED_DEADLINE: number = 200;
@@ -1273,14 +1284,12 @@ const DETECT_INSTALLED_DEADLINE: number = 200;
 /**
  * The synchronous pre-gate: everything that makes the async ask pointless is
  * known without leaving the call stack, so a page with no manifest (or a
- * browser with no API) never spends a tick on it.
+ * browser with no API) never spends a tick on it. `packageName` is the resolved
+ * one, so a package named only in an explicit `intent` is asked about too.
  */
-function detectablePackage(options: AppOpenOptions): string | null {
+function detectablePackage(options: AppOpenOptions, packageName: string | undefined): string | null {
     if (options.detectInstalled === 'off') return null;
     if (PlatformKit.os.name !== 'android') return null;
-
-    const packageName: string | undefined = typeof options.android !== 'undefined' ? options.android.packageName : undefined;
-
     if (typeof packageName === 'undefined') return null;
     if (typeof NAVIGATOR === 'undefined' || typeof (NAVIGATOR as any).getInstalledRelatedApps !== 'function') return null;
 
@@ -1332,7 +1341,14 @@ function detectInstalledApp(packageName: string): Promise<InstalledVerdict> {
     });
 }
 
-function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallback][], number] {
+interface ResolvedOptions {
+    candidates: [AppOpenedBy, URLStringOrFallback][];
+    timeout: number;
+    // Android's package name, given or parsed out of `intent`, for detectInstalled.
+    packageName?: string;
+}
+
+function resolveOptions(option: AppOpenOptions): ResolvedOptions {
     const resolved: [AppOpenedBy, URLStringOrFallback][] = [];
     const os: OS = PlatformKit.os.name;
 
@@ -1370,7 +1386,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
 
     switch (os) {
         case 'android':
-            if (typeof option.android === 'undefined') return [[], 0];
+            if (typeof option.android === 'undefined') return {candidates: [], timeout: 0};
 
             allowIntent = option.android.allowIntent !== false;
             intent = stripURL(option.android.intent);
@@ -1408,9 +1424,9 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
                 if (allowWebStore) resolved.push(['store', createWebStoreURL(packageName, os, language, country, storeParams)]);
             }
 
-            return [resolved, timeout];
+            return {candidates: resolved, timeout: timeout, packageName: packageName};
         case 'ios':
-            if (typeof option.ios === 'undefined') return [[], 0];
+            if (typeof option.ios === 'undefined') return {candidates: [], timeout: 0};
 
             universal = stripURL(option.ios.universal);
             scheme = stripURL(option.ios.scheme);
@@ -1426,7 +1442,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             country = option.ios.country;
             storeParams = option.ios.storeParams;
 
-            if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined') trackId = getTrackId(bundleId);
+            // The lookup blocks the main thread: only when a store candidate can use it.
+            if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined' && ((allowAppStore && allowScheme) || allowWebStore)) trackId = getTrackId(bundleId);
 
             if (typeof timeout === 'undefined') timeout = IOS_DEFAULT_TIMEOUT;
 
@@ -1438,9 +1455,9 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
                 if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os, language, country, storeParams)]);
             }
 
-            return [resolved, timeout];
+            return {candidates: resolved, timeout: timeout};
         case 'windows':
-            if (typeof option.windows === 'undefined') return [[], 0];
+            if (typeof option.windows === 'undefined') return {candidates: [], timeout: 0};
 
             scheme = stripURL(option.windows.scheme);
             fallback = stripURL(option.windows.fallback);
@@ -1453,7 +1470,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             country = option.windows.country;
             storeParams = option.windows.storeParams;
 
-            if (typeof packageFamilyName !== 'undefined' && typeof productId === 'undefined') productId = getProductId(packageFamilyName, language, country);
+            if (typeof packageFamilyName !== 'undefined' && typeof productId === 'undefined' && (allowAppStore || allowWebStore)) productId = getProductId(packageFamilyName, language, country);
 
             if (typeof timeout === 'undefined') timeout = WINDOWS_DEFAULT_TIMEOUT;
 
@@ -1464,9 +1481,9 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
                 if (allowWebStore) resolved.push(['store', createWebStoreURL(productId, os, language, country, storeParams)]);
             }
 
-            return [resolved, timeout];
+            return {candidates: resolved, timeout: timeout};
         case 'macos':
-            if (typeof option.macos === 'undefined') return [[], 0];
+            if (typeof option.macos === 'undefined') return {candidates: [], timeout: 0};
 
             scheme = stripURL(option.macos.scheme);
             fallback = stripURL(option.macos.fallback);
@@ -1479,7 +1496,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             country = option.macos.country;
             storeParams = option.macos.storeParams;
 
-            if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined') trackId = getTrackId(bundleId);
+            if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined' && (allowAppStore || allowWebStore)) trackId = getTrackId(bundleId);
 
             if (typeof timeout === 'undefined') timeout = MACOS_DEFAULT_TIMEOUT;
 
@@ -1490,7 +1507,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
                 if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os, language, country, storeParams)]);
             }
 
-            return [resolved, timeout];
+            return {candidates: resolved, timeout: timeout};
     }
 }
 
@@ -1501,11 +1518,11 @@ function canOpenIntent(): boolean {
     const version: string = PlatformKit.browser.version;
 
     // Browser:     Samsung Internet
-    // Version:     17.0.1.69 ≤ v < 17.0.4.3 (17.0.1.69, 17.0.2.69)
-    // Bug:         `intent://` links open a blank tab instead of launching the target app. (window.open(_blank))
-    // Rationale:   The regression is reported for 17.0.1; Test results show that the bug persists up to version 17.0.2.69.
-    // Sources:     https://forum.developer.samsung.com/t/chrome-intent-scheme/20237
-    // if (browser === 'samsung' && PlatformKit.compareVersion(version, '17.0.1.69') >= 0 && PlatformKit.compareVersion(version, '17.0.4.3') < 0) return false;
+    // Version:     17.0.1.69 ≤ v < 17.0.7.34
+    // Bug:         An `intent://` launch leaves a new empty tab behind; reported on 17.0.1.69, not on 16 and below.
+    // Rationale:   The thread reports 17.0.4.3 fixed it; the upper bound is native-fn's, which cites no source beyond this thread.
+    // Sources:     https://web.archive.org/web/20221003115030/https://forum.developer.samsung.com/t/chrome-intent-scheme/20237
+    if (browser === 'samsung' && PlatformKit.compareVersion(version, '17.0.1.69') >= 0 && PlatformKit.compareVersion(version, '17.0.7.34') < 0) return false;
 
     // Browser:     Firefox
     // Version:     v < 41.0
@@ -1609,7 +1626,7 @@ function isFullyBlockedInAppBrowser(): boolean {
     // Browser:     WeChat / QQ / Qzone / Baidu (Android in-app browsers)
     // Bug:         Custom schemes, intent:// and market:// are all blocked (whitelist-only webviews), so every non-https candidate burns its timeout without any chance of launching.
     // Rationale:   callapp-lib routes these environments straight to the fallback URL on Android; 2023 field reports confirm all Android launch methods remain banned inside WeChat. Weibo is partner-gated rather than fully blocked — see isPartnerAppOnly.
-    // Sources:     https://www.redream.cn/2023/11/29/hㅇ5%E5%94%A4%E8%B5%B7app/
+    // Sources:     https://www.redream.cn/2023/11/29/h5%E5%94%A4%E8%B5%B7app/
     return /micromessenger\/[\w.]+/i.test(userAgent) || / qq\/[\d.]+/i.test(userAgent) || /qzone\/.*_qz_[\d.]+/i.test(userAgent) || /baiduboxapp\/[\d.]+/i.test(userAgent);
 }
 
@@ -1734,9 +1751,10 @@ function parseIntentURL(intent: string): IntentInfo {
 }
 
 function createIntentURL(scheme: string, packageName?: string, fallback?: string | (() => any) | null, storeParams?: Record<string, string>): string {
-    const split: string[] = scheme.split('://');
-    const prefix: string = split[0];
-    const suffix: string = split[1];
+    // Cut at the first `://` only: the rest may hold another URL (`?next=https://…`).
+    const index: number = scheme.indexOf('://');
+    const prefix: string = index === -1 ? scheme : scheme.substring(0, index);
+    const suffix: string | undefined = index === -1 ? undefined : scheme.substring(index + 3);
 
     let intent: string = 'intent://';
 
@@ -1771,7 +1789,7 @@ function createAppStoreURL(id: string, os: Exclude<OS, 'unknown'>, storeParams?:
 }
 
 function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>, language?: string, country?: string, storeParams?: Record<string, string>): string {
-    const resolved: string | undefined = resolveCountry(language, country);
+    const resolved: string | undefined = resolveRegion(language, country);
     const countryPath: string = typeof resolved !== 'undefined' ? resolved.toLowerCase() + '/' : '';
     let url: string;
 
@@ -1803,42 +1821,6 @@ function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>, language?: st
     }
 
     return appendStoreParams(url, storeParams);
-}
-
-function extractRegion(tag: string): string | undefined {
-    const parts: string[] = tag.replace(/_/g, '-').split('-');
-
-    for (let i: number = 1; i < parts.length; i++) {
-        if (/^[A-Za-z]{2}$/.test(parts[i])) return parts[i].toUpperCase();
-    }
-
-    return undefined;
-}
-
-function resolveCountry(language?: string, country?: string): string | undefined {
-    // Explicit country wins, but only alpha-2 qualifies — 'KOR' / '419' fall through to derivation,
-    // mirroring resolveMarket in get-id.ts so both files reject the same shapes
-    if (typeof country !== 'undefined' && ALPHA2_REGION_PATTERN.test(country.toUpperCase())) return country.toUpperCase();
-    if (typeof language === 'undefined') return undefined;
-
-    const region: string | undefined = extractRegion(language);
-
-    if (typeof region !== 'undefined') return region;
-
-    if (typeof Intl !== 'undefined' && typeof (Intl as any).Locale === 'function') {
-        try {
-            const locale: any = new (Intl as any).Locale(language);
-
-            if (typeof locale.maximize === 'function') {
-                const maximized: any = locale.maximize();
-
-                if (typeof maximized !== 'undefined' && maximized !== null && typeof maximized.region === 'string' && ALPHA2_REGION_PATTERN.test(maximized.region.toUpperCase())) return maximized.region.toUpperCase();
-            }
-        } catch (_: unknown) {
-        }
-    }
-
-    return undefined;
 }
 
 function appendStoreParams(url: string, params?: Record<string, string>): string {
@@ -2240,7 +2222,7 @@ const LaunchKit: LaunchKitInstance = {
     app(options: AppOpenOptions = {}): Promise<AppOpenedBy> {
         if (APP_IN_FLIGHT !== null) return APP_IN_FLIGHT;
 
-        let resolved: [[AppOpenedBy, URLStringOrFallback][], number];
+        let resolved: ResolvedOptions;
 
         try {
             resolved = resolveOptions(options);
@@ -2248,13 +2230,13 @@ const LaunchKit: LaunchKitInstance = {
             return Promise.reject(error);
         }
 
-        const urls: [AppOpenedBy, URLStringOrFallback][] = resolved[0];
-        const timeout: number = resolved[1];
+        const urls: [AppOpenedBy, URLStringOrFallback][] = resolved.candidates;
+        const timeout: number = resolved.timeout;
 
         if (urls.length === 0) return Promise.reject(createLaunchError('no-candidates', 'No openable URL candidates were resolved for the current OS ("' + PlatformKit.os.name + '"). Provide at least one of: scheme, intent, universal, fallback, or store id for this platform.', []));
 
         const failure: string = 'Failed to open the application.';
-        const detectable: string | null = detectablePackage(options);
+        const detectable: string | null = detectablePackage(options, resolved.packageName);
         let attempt: Promise<AppOpenedBy>;
 
         if (detectable === null) {
@@ -2313,7 +2295,7 @@ const LaunchKit: LaunchKitInstance = {
         // https://datatracker.ietf.org/doc/html/rfc3966#section-3
         if (typeof options.to !== 'undefined') url += options.to.replace(/[^\d+*#]/g, '');
 
-        return openURL(0, url, getDefaultTimeout());
+        return openIntent(url, 'Failed to open the dialer.');
     },
 
     message(options: MessageOptions = {}): Promise<void> {
@@ -2334,7 +2316,7 @@ const LaunchKit: LaunchKitInstance = {
             url += 'body=' + escapeURIComponentString(options.body);
         }
 
-        return openURL(0, url, getDefaultTimeout());
+        return openIntent(url, 'Failed to open the SMS composer.');
     },
 
     mail(options: MailOptions = {}): Promise<void> {
@@ -2354,7 +2336,7 @@ const LaunchKit: LaunchKitInstance = {
 
         if (params.length > 0) url += '?' + joining(params, undefined, '&');
 
-        return openURL(0, url, getDefaultTimeout());
+        return openIntent(url, 'Failed to open the mail composer.');
     },
 
     map(options: MapOptions = {}): Promise<AppOpenedBy> {
@@ -2364,6 +2346,9 @@ const LaunchKit: LaunchKitInstance = {
 
         switch (PlatformKit.os.name) {
             case 'android':
+                // `geo:` has no standard form for a route: a route opens the Google Maps URL alone.
+                if (typeof options.directions !== 'undefined') break;
+
                 if (typeof options.coordinate !== 'undefined') {
                     url = 'geo:' + options.coordinate[0] + ',' + options.coordinate[1];
                 } else if (typeof options.query !== 'undefined') {
@@ -2480,11 +2465,11 @@ const LaunchKit: LaunchKitInstance = {
                     for (let i: number = 0; i < accepts.length; i++) {
                         const accept: string = accepts[i];
 
-                        if (accept.startsWith('.')) {
+                        if (accept.charAt(0) === '.') {
                             if (typeof acceptObject['application/octet-stream'] === 'undefined') acceptObject['application/octet-stream'] = [];
 
                             acceptObject['application/octet-stream'].push(accept);
-                        } else if (accept.includes('/')) {
+                        } else if (accept.indexOf('/') !== -1) {
                             acceptObject[accept] = [];
                         }
                     }
