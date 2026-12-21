@@ -52,7 +52,7 @@ The `utils` getters are evaluated on each access.
 
 | `code` | Raised by | When |
 | --- | --- | --- |
-| `unsupported-os` | `app()` | OS not detected |
+| `unsupported-os` | `app()` | OS not detected, or Linux |
 | `no-candidates` | `app()` | No block for the current OS, or no candidate in it |
 | `all-failed` | `app()`, `map()`, `telephone()`, `message()`, `mail()` | Every candidate failed |
 | `not-in-webview` | `escapeWebview()` | Not in an in-app browser or WebView |
@@ -180,7 +180,7 @@ A candidate counts as opened when the page is hidden or loses focus and later re
 flowchart TD
     start(["app() called"]) --> pending{"Another app() call pending?"}
     pending -->|yes| same["Return that call's promise"]
-    pending -->|no| os{"OS detected?"}
+    pending -->|no| os{"Android, iOS, Windows or macOS?"}
     os -->|no| unsupported["Reject: unsupported-os"]
     os -->|yes| lookupQ{"Store allowed and its id missing?"}
     lookupQ -->|yes| lookup["GET store id lookup, blocking"]
@@ -480,7 +480,7 @@ Runs down to **IE 9**. Every method returns a `Promise`. IE 9–11 need a `Promi
 
 | Environment | What happens |
 | --- | --- |
-| OS not detected | `app()` rejects `unsupported-os` · `map()` tries the fallback only · `setting()` rejects · `tel:`, `sms:`, `mailto:` still open |
+| OS not detected, or Linux (ChromeOS, Tizen, webOS, …) | `app()` rejects `unsupported-os` · `map()` tries the fallback only · `setting()` rejects · `tel:`, `sms:`, `mailto:` still open |
 | iOS below 9 | No universal links |
 | iOS | No settings panes |
 | Android Firefox below 41, 59–68.10, 80–81, 96–106 · Opera below 14 · Samsung Internet from 17.0.1.69 to below 17.0.7.34 | No `intent://` |

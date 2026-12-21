@@ -1352,7 +1352,8 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
     const resolved: [AppOpenedBy, URLStringOrFallback][] = [];
     const os: OS = PlatformKit.os.name;
 
-    if (os === 'unknown') throw createLaunchError('unsupported-os', 'Cannot resolve app open options: unsupported or undetected OS. (userAgent: "' + PlatformKit.userAgent + '")', []);
+    // Linux (ChromeOS, Tizen, webOS, …) has no store or app option of its own, as web-platform-kit 0.0.5 had no 'linux'.
+    if (os === 'unknown' || os === 'linux') throw createLaunchError('unsupported-os', 'Cannot resolve app open options: unsupported or undetected OS. (userAgent: "' + PlatformKit.userAgent + '")', []);
 
     // common
     let scheme: string | undefined;
@@ -1704,6 +1705,7 @@ function canOpenSetting(): boolean {
 
     return !(
         os === 'unknown'
+        || os === 'linux'
         || (os === 'android' && !canOpenIntent())
         || os === 'ios'
         || (os === 'windows' && !canOpenWindowsSetting(version))
@@ -1773,7 +1775,7 @@ function createIntentURL(scheme: string, packageName?: string, fallback?: string
     return intent + 'end';
 }
 
-function createAppStoreURL(id: string, os: Exclude<OS, 'unknown'>, storeParams?: Record<string, string>): string {
+function createAppStoreURL(id: string, os: Exclude<OS, 'unknown' | 'linux'>, storeParams?: Record<string, string>): string {
     switch (os) {
         case 'android':
             return appendStoreParams('market://details?id=' + id, storeParams);
@@ -1788,7 +1790,7 @@ function createAppStoreURL(id: string, os: Exclude<OS, 'unknown'>, storeParams?:
     }
 }
 
-function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>, language?: string, country?: string, storeParams?: Record<string, string>): string {
+function createWebStoreURL(id: string, os: Exclude<OS, 'unknown' | 'linux'>, language?: string, country?: string, storeParams?: Record<string, string>): string {
     const resolved: string | undefined = resolveRegion(language, country);
     const countryPath: string = typeof resolved !== 'undefined' ? resolved.toLowerCase() + '/' : '';
     let url: string;

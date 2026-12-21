@@ -52,7 +52,7 @@ npm install web-launch-kit
 
 | `code` | 발생 메서드 | 조건 |
 | --- | --- | --- |
-| `unsupported-os` | `app()` | OS 감지 실패 |
+| `unsupported-os` | `app()` | OS 감지 실패, Linux |
 | `no-candidates` | `app()` | 현재 OS 블록 없음, 또는 블록에 후보 없음 |
 | `all-failed` | `app()`, `map()`, `telephone()`, `message()`, `mail()` | 모든 후보 실패 |
 | `not-in-webview` | `escapeWebview()` | 인앱 브라우저나 웹뷰가 아님 |
@@ -180,7 +180,7 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 flowchart TD
     start(["app() 호출"]) --> pending{"진행 중인 app() 호출 있음?"}
     pending -->|예| same["진행 중인 호출의 Promise 반환"]
-    pending -->|아니요| os{"OS 감지됨?"}
+    pending -->|아니요| os{"Android, iOS, Windows, macOS 중 하나?"}
     os -->|아니요| unsupported["거부: unsupported-os"]
     os -->|예| lookupQ{"스토어 허용, 스토어 ID 없음?"}
     lookupQ -->|예| lookup["GET 스토어 ID 조회(동기)"]
@@ -480,7 +480,7 @@ await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
 
 | 환경 | 동작 |
 | --- | --- |
-| OS 감지 실패 | `app()`은 `unsupported-os`로 거부 · `map()`은 폴백만 시도 · `setting()`은 거부 · `tel:`, `sms:`, `mailto:`는 열림 |
+| OS 감지 실패, Linux(ChromeOS, Tizen, webOS 등) | `app()`은 `unsupported-os`로 거부 · `map()`은 폴백만 시도 · `setting()`은 거부 · `tel:`, `sms:`, `mailto:`는 열림 |
 | iOS 9 미만 | 유니버설 링크 없음 |
 | iOS | 설정 화면 없음 |
 | 안드로이드 Firefox 41 미만, 59–68.10, 80–81, 96–106 · Opera 14 미만 · Samsung Internet 17.0.1.69 이상 17.0.7.34 미만 | `intent://` 없음 |
