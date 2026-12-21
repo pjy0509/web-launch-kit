@@ -109,6 +109,13 @@ export declare interface LaunchAttempt {
     readonly url: string;
     readonly index: number;
     readonly total: number;
+    /**
+     * What decided this sequence: `'api'` when getInstalledRelatedApps gave a
+     * trusted answer that reshaped the candidates, `'timeout'` when the
+     * classic heuristic is doing the judging. Absent where detection never
+     * applied (non-Android, `'off'`, no manifest).
+     */
+    readonly detected?: 'api' | 'timeout';
 }
 
 export declare interface LaunchError extends Error {
@@ -141,6 +148,15 @@ export declare interface AppInfo {
     allowWebStore?: boolean;
     language?: string;
     country?: string;
+    /**
+     * Extra query parameters for every store URL this OS resolves: the native
+     * store scheme, the web store page, and the store fallback an `intent://`
+     * carries in `S.browser_fallback_url`. Never touches the intent's
+     * `package=` clause. Keys and values are URL-encoded here.
+     *
+     * @example `{ referrer: 'atlas=abc.def' }` on Android, `{ cid: 'abc.def' }` on Windows.
+     */
+    storeParams?: Record<string, string>;
 }
 
 export declare interface AndroidAppInfo extends AppInfo {
@@ -173,6 +189,22 @@ export declare interface AppOpenOptions {
     windows?: WindowsAppInfo;
     macos?: MacOSAppInfo;
     onAttempt?: (attempt: LaunchAttempt) => void;
+    /**
+     * Whether to ask `navigator.getInstalledRelatedApps()` before the try
+     * sequence (Android Chrome; needs a `<link rel="manifest">` naming the app
+     * in `related_applications`, and the app's assetlinks naming this origin).
+     *
+     * - `'auto'` (default): only a positive answer is trusted — a confirmed
+     *   install drops the store candidates. An empty answer changes nothing,
+     *   because an app whose assetlinks does not name this origin reads as
+     *   absent even when installed.
+     * - `'strict'`: an empty answer is trusted as "not installed" — the
+     *   scheme/intent candidates are dropped and the store opens without the
+     *   timeout wait. Only for pages whose apps verifiably declare this
+     *   origin in assetlinks.
+     * - `'off'`: never ask.
+     */
+    detectInstalled?: 'auto' | 'strict' | 'off';
 }
 
 export declare interface TelephoneOptions {
@@ -1185,7 +1217,7 @@ function describeAttempts(attempted: LaunchAttempt[]): string {
     return ' ' + attempted.length + ' candidate(s) attempted (' + joining(routes, undefined, ' \u2b62 ') + '). Read error.attempted for the URLs.';
 }
 
-function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout: number, onAttempt: ((attempt: LaunchAttempt) => void) | undefined, failure: string): Promise<AppOpenedBy> {
+function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout: number, onAttempt: ((attempt: LaunchAttempt) => void) | undefined, failure: string, detected?: 'api' | 'timeout'): Promise<AppOpenedBy> {
     return new Promise<AppOpenedBy>(function (resolve: (value: AppOpenedBy) => void, reject: (error: LaunchError) => void): void {
         const attempted: LaunchAttempt[] = [];
         const total: number = candidates.length;
@@ -1195,11 +1227,17 @@ function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout
 
             const by: AppOpenedBy = candidates[index][0];
             const url: URLStringOrFallback = candidates[index][1];
-            const attempt: LaunchAttempt = {
+            const attempt: LaunchAttempt = typeof detected === 'undefined' ? {
                 by: by,
                 url: typeof url === 'string' ? url : FUNCTION_FALLBACK_LABEL,
                 index: index,
                 total: total,
+            } : {
+                by: by,
+                url: typeof url === 'string' ? url : FUNCTION_FALLBACK_LABEL,
+                index: index,
+                total: total,
+                detected: detected,
             };
 
             attempted.push(attempt);
@@ -1225,6 +1263,72 @@ function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout
         }
 
         step(0);
+    });
+}
+
+// getInstalledRelatedApps answers in single-digit milliseconds when it works;
+// the cap only exists so a browser that never settles cannot stall the launch.
+const DETECT_INSTALLED_DEADLINE: number = 200;
+
+/**
+ * The synchronous pre-gate: everything that makes the async ask pointless is
+ * known without leaving the call stack, so a page with no manifest (or a
+ * browser with no API) never spends a tick on it.
+ */
+function detectablePackage(options: AppOpenOptions): string | null {
+    if (options.detectInstalled === 'off') return null;
+    if (PlatformKit.os.name !== 'android') return null;
+
+    const packageName: string | undefined = typeof options.android !== 'undefined' ? options.android.packageName : undefined;
+
+    if (typeof packageName === 'undefined') return null;
+    if (typeof NAVIGATOR === 'undefined' || typeof (NAVIGATOR as any).getInstalledRelatedApps !== 'function') return null;
+
+    const doc: Document | undefined = GLOBAL.document as Document | undefined;
+
+    if (typeof doc === 'undefined' || typeof doc.querySelector !== 'function' || doc.querySelector('link[rel="manifest"]') === null) return null;
+
+    return packageName;
+}
+
+type InstalledVerdict = 'installed' | 'absent' | 'unknown';
+
+function detectInstalledApp(packageName: string): Promise<InstalledVerdict> {
+    return new Promise<InstalledVerdict>(function (resolve: (verdict: InstalledVerdict) => void): void {
+        let settled: boolean = false;
+
+        function settle(verdict: InstalledVerdict): void {
+            if (!settled) {
+                settled = true;
+                resolve(verdict);
+            }
+        }
+
+        const timer: ReturnType<typeof setTimeout> = setTimeout(function (): void {
+            settle('unknown');
+        }, DETECT_INSTALLED_DEADLINE);
+
+        try {
+            (NAVIGATOR as any).getInstalledRelatedApps().then(function (apps: any): void {
+                clearTimeout(timer);
+
+                if (!apps || typeof apps.length !== 'number') return settle('unknown');
+
+                for (let i: number = 0; i < apps.length; i++) {
+                    if (apps[i] && apps[i].platform === 'play' && apps[i].id === packageName) return settle('installed');
+                }
+
+                // Empty means "no mutually-declared installed app" — absent
+                // only for a caller who vouched for the mutual declaration.
+                settle('absent');
+            }, function (): void {
+                clearTimeout(timer);
+                settle('unknown');
+            });
+        } catch (_: unknown) {
+            clearTimeout(timer);
+            settle('unknown');
+        }
     });
 }
 
@@ -1261,6 +1365,9 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
     let packageFamilyName: string | undefined;
     let productId: string | undefined;
 
+    // every store URL
+    let storeParams: Record<string, string> | undefined;
+
     switch (os) {
         case 'android':
             if (typeof option.android === 'undefined') return [[], 0];
@@ -1277,6 +1384,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             timeout = option.android.timeout;
             language = option.android.language;
             country = option.android.country;
+            storeParams = option.android.storeParams;
 
             // intent ⭢ scheme / packageName / fallback
             if (typeof intent !== 'undefined' && (typeof scheme === 'undefined' || typeof packageName === 'undefined' || typeof fallback === 'undefined')) {
@@ -1288,7 +1396,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             }
 
             // scheme / packageName / fallback ⭢ intent
-            if (allowIntent && typeof scheme !== 'undefined' && typeof intent === 'undefined') intent = createIntentURL(scheme, packageName, fallback);
+            if (allowIntent && typeof scheme !== 'undefined' && typeof intent === 'undefined') intent = createIntentURL(scheme, packageName, fallback, storeParams);
 
             if (typeof timeout === 'undefined') timeout = ANDROID_DEFAULT_TIMEOUT;
 
@@ -1296,8 +1404,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             if (typeof scheme !== 'undefined' && allowScheme) resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof packageName !== 'undefined') {
-                if (allowAppStore && allowScheme) resolved.push(['store', createAppStoreURL(packageName, os)]);
-                if (allowWebStore) resolved.push(['store', createWebStoreURL(packageName, os, language, country)]);
+                if (allowAppStore && allowScheme) resolved.push(['store', createAppStoreURL(packageName, os, storeParams)]);
+                if (allowWebStore) resolved.push(['store', createWebStoreURL(packageName, os, language, country, storeParams)]);
             }
 
             return [resolved, timeout];
@@ -1316,6 +1424,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             timeout = option.ios.timeout;
             language = option.ios.language;
             country = option.ios.country;
+            storeParams = option.ios.storeParams;
 
             if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined') trackId = getTrackId(bundleId);
 
@@ -1325,8 +1434,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             if (typeof scheme !== 'undefined' && allowScheme) resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof trackId !== 'undefined') {
-                if (allowAppStore && allowScheme) resolved.push(['store', createAppStoreURL(trackId, os)]);
-                if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os, language, country)]);
+                if (allowAppStore && allowScheme) resolved.push(['store', createAppStoreURL(trackId, os, storeParams)]);
+                if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os, language, country, storeParams)]);
             }
 
             return [resolved, timeout];
@@ -1342,6 +1451,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             timeout = option.windows.timeout;
             language = option.windows.language;
             country = option.windows.country;
+            storeParams = option.windows.storeParams;
 
             if (typeof packageFamilyName !== 'undefined' && typeof productId === 'undefined') productId = getProductId(packageFamilyName, language, country);
 
@@ -1350,8 +1460,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             if (typeof scheme !== 'undefined') resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof productId !== 'undefined') {
-                if (allowAppStore) resolved.push(['store', createAppStoreURL(productId, os)]);
-                if (allowWebStore) resolved.push(['store', createWebStoreURL(productId, os, language, country)]);
+                if (allowAppStore) resolved.push(['store', createAppStoreURL(productId, os, storeParams)]);
+                if (allowWebStore) resolved.push(['store', createWebStoreURL(productId, os, language, country, storeParams)]);
             }
 
             return [resolved, timeout];
@@ -1367,6 +1477,7 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             timeout = option.macos.timeout;
             language = option.macos.language;
             country = option.macos.country;
+            storeParams = option.macos.storeParams;
 
             if (typeof bundleId !== 'undefined' && typeof trackId === 'undefined') trackId = getTrackId(bundleId);
 
@@ -1375,8 +1486,8 @@ function resolveOptions(option: AppOpenOptions): [[AppOpenedBy, URLStringOrFallb
             if (typeof scheme !== 'undefined') resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof trackId !== 'undefined') {
-                if (allowAppStore) resolved.push(['store', createAppStoreURL(trackId, os)]);
-                if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os, language, country)]);
+                if (allowAppStore) resolved.push(['store', createAppStoreURL(trackId, os, storeParams)]);
+                if (allowWebStore) resolved.push(['store', createWebStoreURL(trackId, os, language, country, storeParams)]);
             }
 
             return [resolved, timeout];
@@ -1622,7 +1733,7 @@ function parseIntentURL(intent: string): IntentInfo {
     return parsed;
 }
 
-function createIntentURL(scheme: string, packageName?: string, fallback?: string | (() => any) | null): string {
+function createIntentURL(scheme: string, packageName?: string, fallback?: string | (() => any) | null, storeParams?: Record<string, string>): string {
     const split: string[] = scheme.split('://');
     const prefix: string = split[0];
     const suffix: string = split[1];
@@ -1639,27 +1750,27 @@ function createIntentURL(scheme: string, packageName?: string, fallback?: string
     // to fall back to is the page issuing the intent.
     if (fallback === null) return intent + 'end';
     if (typeof fallback !== 'undefined' && typeof fallback === 'string') intent += 'S.browser_fallback_url=' + encodeURIComponent(fallback) + ';';
-    else if (typeof packageName !== 'undefined') intent += 'S.browser_fallback_url=' + encodeURIComponent(createAppStoreURL(packageName, 'android')!) + ';';
+    else if (typeof packageName !== 'undefined') intent += 'S.browser_fallback_url=' + encodeURIComponent(createAppStoreURL(packageName, 'android', storeParams)!) + ';';
 
     return intent + 'end';
 }
 
-function createAppStoreURL(id: string, os: Exclude<OS, 'unknown'>): string {
+function createAppStoreURL(id: string, os: Exclude<OS, 'unknown'>, storeParams?: Record<string, string>): string {
     switch (os) {
         case 'android':
-            return 'market://details?id=' + id;
+            return appendStoreParams('market://details?id=' + id, storeParams);
         case 'ios':
-            return 'itms-apps://itunes.apple.com/app/id' + id + '?mt=8';
+            return appendStoreParams('itms-apps://itunes.apple.com/app/id' + id + '?mt=8', storeParams);
         case 'windows':
-            return 'ms-windows-store://pdp/?ProductId=' + id;
+            return appendStoreParams('ms-windows-store://pdp/?ProductId=' + id, storeParams);
         case 'macos':
-            return 'macappstore://itunes.apple.com/app/id' + id + '?mt=12';
+            return appendStoreParams('macappstore://itunes.apple.com/app/id' + id + '?mt=12', storeParams);
         default:
             return os satisfies never;
     }
 }
 
-function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>, language?: string, country?: string): string {
+function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>, language?: string, country?: string, storeParams?: Record<string, string>): string {
     const resolved: string | undefined = resolveCountry(language, country);
     const countryPath: string = typeof resolved !== 'undefined' ? resolved.toLowerCase() + '/' : '';
     let url: string;
@@ -1691,7 +1802,7 @@ function createWebStoreURL(id: string, os: Exclude<OS, 'unknown'>, language?: st
             return os satisfies never;
     }
 
-    return url;
+    return appendStoreParams(url, storeParams);
 }
 
 function extractRegion(tag: string): string | undefined {
@@ -1728,6 +1839,19 @@ function resolveCountry(language?: string, country?: string): string | undefined
     }
 
     return undefined;
+}
+
+function appendStoreParams(url: string, params?: Record<string, string>): string {
+    if (typeof params === 'undefined') return url;
+
+    for (const key in params) {
+        // eslint-disable-next-line no-prototype-builtins
+        if (Object.prototype.hasOwnProperty.call(params, key) && typeof params[key] === 'string') {
+            url = appendURLParameter(url, escapeURIComponentString(key) + '=' + escapeURIComponentString(params[key]));
+        }
+    }
+
+    return url;
 }
 
 function appendURLParameter(url: string, parameter: string): string {
@@ -2129,7 +2253,47 @@ const LaunchKit: LaunchKitInstance = {
 
         if (urls.length === 0) return Promise.reject(createLaunchError('no-candidates', 'No openable URL candidates were resolved for the current OS ("' + PlatformKit.os.name + '"). Provide at least one of: scheme, intent, universal, fallback, or store id for this platform.', []));
 
-        const attempt: Promise<AppOpenedBy> = runCandidates(urls, timeout, options.onAttempt, 'Failed to open the application.');
+        const failure: string = 'Failed to open the application.';
+        const detectable: string | null = detectablePackage(options);
+        let attempt: Promise<AppOpenedBy>;
+
+        if (detectable === null) {
+            attempt = runCandidates(urls, timeout, options.onAttempt, failure);
+        } else {
+            attempt = detectInstalledApp(detectable).then(function (verdict: InstalledVerdict): Promise<AppOpenedBy> {
+                let shaped: [AppOpenedBy, URLStringOrFallback][] = urls;
+                let detected: 'api' | 'timeout' = 'timeout';
+
+                if (verdict === 'installed') {
+                    // The app is here: a store candidate can only misroute.
+                    const kept: [AppOpenedBy, URLStringOrFallback][] = [];
+
+                    for (let i: number = 0; i < urls.length; i++) {
+                        if (urls[i][0] !== 'store') kept.push(urls[i]);
+                    }
+
+                    if (kept.length > 0) {
+                        shaped = kept;
+                        detected = 'api';
+                    }
+                } else if (verdict === 'absent' && options.detectInstalled === 'strict') {
+                    // Trusted absence: skip the launches that can only burn
+                    // their timeout, and open the store now.
+                    const kept: [AppOpenedBy, URLStringOrFallback][] = [];
+
+                    for (let i: number = 0; i < urls.length; i++) {
+                        if (urls[i][0] !== 'scheme' && urls[i][0] !== 'intent') kept.push(urls[i]);
+                    }
+
+                    if (kept.length > 0) {
+                        shaped = kept;
+                        detected = 'api';
+                    }
+                }
+
+                return runCandidates(shaped, timeout, options.onAttempt, failure, detected);
+            });
+        }
 
         function release(): void {
             if (APP_IN_FLIGHT === attempt) APP_IN_FLIGHT = null;

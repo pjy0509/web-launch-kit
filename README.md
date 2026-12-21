@@ -197,7 +197,7 @@ Per-platform fields: Android accepts `intent` / `scheme` / `packageName` / `fall
 `allowIntent` (scheme ⇄ intent are derived from each other); iOS accepts `universal` / `scheme` /
 `bundleId` / `trackId`; Windows accepts `scheme` / `packageFamilyName` / `productId`;
 macOS accepts `scheme` / `bundleId` / `trackId`. All accept `fallback`, `timeout`,
-`allowAppStore`, `allowWebStore`, `language`, `country`.
+`allowAppStore`, `allowWebStore`, `language`, `country`, `storeParams`.
 
 `language` / `country` localize the **web-store** candidate only — `hl` / `gl` on Google
 Play and the Microsoft Store, a country path segment plus `l` on the App Store. An omitted
@@ -205,8 +205,44 @@ Play and the Microsoft Store, a country path segment plus `l` on the App Store. 
 and dropped entirely when neither yields one, since a wrong country lands on a "not
 available in your region" page. Native store schemes are untouched: the OS localizes those.
 
+`storeParams` appends extra query parameters (keys and values URL-encoded here) to every
+store URL that platform resolves — the native store scheme, the web store page, and the
+store fallback an `intent://` carries in `S.browser_fallback_url`. The intent's `package=`
+clause is never touched. Parameter names stay yours: they are not one concept the stores
+merely spell differently — Play's `referrer` is an install-time handoff the app reads back,
+Apple's `ct` / `pt` are analytics labels, Microsoft's `cid` is a campaign id — so unlike
+`language` / `country` there is nothing for the kit to map.
+
+```js
+await LaunchKit.app({
+  android: { scheme: 'myapp://', packageName: 'com.example.myapp', allowWebStore: true,
+             storeParams: { referrer: 'mysrc=campaign-7' } },
+  windows: { productId: '9NCB4Z0TZ6RR', allowAppStore: true,
+             storeParams: { cid: 'campaign-7' } },
+})
+```
+
+`detectInstalled` asks Chrome's `navigator.getInstalledRelatedApps()` before the try
+sequence (Android only; the page needs a `<link rel="manifest">` whose
+`related_applications` names the `packageName`, and the app's `assetlinks.json` must name
+the page's origin). Everything that makes the ask pointless — no API, no manifest, no
+`packageName` — is checked synchronously, so unsupported environments never spend a tick
+on it, and an answer that has not arrived within 200 ms stops mattering.
+
+- `'auto'` (default): only a positive answer is trusted. A confirmed install drops the
+  store candidates, so an installed user cannot be misrouted to the store. An empty answer
+  changes nothing — an app whose assetlinks does not name this origin reads as absent even
+  when installed.
+- `'strict'`: an empty answer is trusted as *not installed* — scheme / intent candidates
+  are dropped and the store opens without the timeout wait. Opt in only when your app
+  verifiably declares this origin in its assetlinks.
+- `'off'`: never ask.
+
 `onAttempt` fires synchronously before each candidate, which is where you drive the waiting
-UI — there is otherwise nothing on screen for the length of the timeout.
+UI — there is otherwise nothing on screen for the length of the timeout. When
+`detectInstalled` produced a trusted answer that reshaped the sequence, each attempt
+carries `detected: 'api'`; when the classic heuristic is judging, `detected: 'timeout'`;
+the field is absent where detection never applied.
 
 ```js
 await LaunchKit.app({

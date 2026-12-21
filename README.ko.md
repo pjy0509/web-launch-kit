@@ -197,7 +197,7 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 `allowIntent`(scheme ⇄ intent는 서로에게서 유도됩니다), iOS는 `universal` / `scheme` / `bundleId` / `trackId`, Windows는
 `scheme` / `packageFamilyName` / `productId`, macOS는 `scheme` / `bundleId` / `trackId`를
 받습니다. 모두 `fallback`, `timeout`, `allowAppStore`, `allowWebStore`, `language`,
-`country`를 함께 받습니다.
+`country`, `storeParams`를 함께 받습니다.
 
 `language` / `country`는 **웹스토어** 후보에만 적용됩니다 — Google Play와 Microsoft
 Store에서는 `hl` / `gl` 파라미터, App Store에서는 국가 경로 세그먼트와 `l` 파라미터로
@@ -208,8 +208,42 @@ Store에서는 `hl` / `gl` 파라미터, App Store에서는 국가 경로 세그
 기본값입니다. 네이티브 앱스토어 스킴(`market://`, `itms-apps://` 등)은 건드리지
 않습니다. OS가 기기 로케일로 알아서 렌더링합니다.
 
+`storeParams`는 해당 플랫폼이 만드는 **모든 스토어 URL**에 추가 쿼리 파라미터를
+붙입니다(키·값은 여기서 URL 인코딩됩니다) — 네이티브 스토어 스킴, 웹스토어 페이지,
+그리고 `intent://`가 `S.browser_fallback_url`로 품는 스토어 폴백까지. intent의
+`package=` 절은 절대 건드리지 않습니다. 파라미터 이름은 호출자의 것입니다:
+`language` / `country`와 달리 이것은 스토어마다 철자만 다른 한 개념이 아니라 — Play의
+`referrer`는 설치 후 앱이 회수하는 인계 채널, Apple의 `ct` / `pt`는 분석 라벨,
+Microsoft의 `cid`는 캠페인 id — 킷이 매핑할 공통 개념 자체가 없습니다.
+
+```js
+await LaunchKit.app({
+  android: { scheme: 'myapp://', packageName: 'com.example.myapp', allowWebStore: true,
+             storeParams: { referrer: 'mysrc=campaign-7' } },
+  windows: { productId: '9NCB4Z0TZ6RR', allowAppStore: true,
+             storeParams: { cid: 'campaign-7' } },
+})
+```
+
+`detectInstalled`는 시도 시퀀스 전에 Chrome의 `navigator.getInstalledRelatedApps()`에
+설치 여부를 묻습니다(Android 전용. 페이지의 `<link rel="manifest">`가
+`related_applications`에 `packageName`을 선언하고, 앱의 `assetlinks.json`이 이
+오리진을 선언해야 합니다). 물어봐야 무의미한 조건 — API 없음, manifest 없음,
+`packageName` 없음 — 은 전부 동기로 확인하므로 미지원 환경은 한 틱도 쓰지 않고,
+200ms 안에 오지 않은 답은 무시됩니다.
+
+- `'auto'`(기본): 긍정 답만 신뢰합니다. 설치 확정이면 스토어 후보를 제거해 설치된
+  사용자가 스토어로 새지 않게 합니다. 빈 답은 아무것도 바꾸지 않습니다 — assetlinks가
+  이 오리진을 선언하지 않은 앱은 설치돼 있어도 빈 답으로 읽히기 때문입니다.
+- `'strict'`: 빈 답을 *미설치 확정*으로 신뢰합니다 — scheme / intent 후보를 건너뛰고
+  타임아웃 대기 없이 스토어를 엽니다. 앱의 assetlinks가 이 오리진을 선언한 것이
+  확실할 때만 켜세요.
+- `'off'`: 묻지 않습니다.
+
 `onAttempt`는 각 후보 시도 직전에 동기로 호출됩니다. 대기 UI를 여기서 그리세요 — 그러지
-않으면 타임아웃 동안 화면에 아무 변화가 없습니다.
+않으면 타임아웃 동안 화면에 아무 변화가 없습니다. `detectInstalled`의 신뢰된 답이
+시퀀스를 바꿨다면 각 attempt에 `detected: 'api'`가, 기존 휴리스틱이 판정 중이면
+`detected: 'timeout'`이 실립니다. 감지가 적용되지 않은 곳에서는 필드가 없습니다.
 
 ```js
 await LaunchKit.app({
