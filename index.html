@@ -1231,9 +1231,9 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
             for (var i = 0; i < blocks.length; i++) lines(blocks[i]);
         });
 
-    load('https://unpkg.com/web-launch-kit@0.0.13/dist/launch-kit.umd.min.js')
+    load('https://unpkg.com/web-launch-kit@0.0.14/dist/launch-kit.umd.min.js')
         .catch(function () {
-            return load('https://cdn.jsdelivr.net/npm/web-launch-kit@0.0.13/dist/launch-kit.umd.min.js');
+            return load('https://cdn.jsdelivr.net/npm/web-launch-kit@0.0.14/dist/launch-kit.umd.min.js');
         })
         .then(boot)
         .catch(function (error) {
