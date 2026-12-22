@@ -734,11 +734,15 @@ interface LaunchKitUtils {
     get canOpenIntent(): boolean;
     get canOpenUniversal(): boolean;
     get canOpenSetting(): boolean;
+    get canEscapeWebview(): boolean;
+    get userActivation(): UserActivationState;
 
     getTrackId(bundleId: string): Promise&lt;string | undefined&gt;;
 
     getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;
-}</code></pre>
+}
+
+type UserActivationState = 'active' | 'sticky' | 'none' | 'unknown';</code></pre>
             <div class="rows" id="env"></div>
             <div class="field">
                 <div class="controls">
@@ -770,6 +774,7 @@ interface AppOpenOptions {
     macos?: MacOSAppInfo;
 
     onAttempt?: (attempt: LaunchAttempt) =&gt; void;
+    detectInstalled?: 'auto' | 'strict' | 'off';
 }
 
 interface AppInfo {
@@ -778,6 +783,7 @@ interface AppInfo {
     timeout?: number;
     allowAppStore?: boolean;
     allowWebStore?: boolean;
+    storeParams?: Record&lt;string, string&gt;;
 }
 
 interface AndroidAppInfo extends AppInfo {
@@ -809,6 +815,7 @@ interface LaunchAttempt {
     readonly url: string;
     readonly index: number;
     readonly total: number;
+    readonly detected?: 'api' | 'timeout';
 }
 
 interface LaunchError extends Error {
@@ -837,6 +844,7 @@ interface LaunchError extends Error {
                         <span class="track"></span>
                         fallback as a function
                     </label>
+                    <select id="app-detect-installed"></select>
                 </div>
                 <div class="controls">
                     <button type="button" class="primary" id="app-run">app()</button>
@@ -849,6 +857,12 @@ interface LaunchError extends Error {
                     <a href="#" data-app='{"android":{"scheme":"instagram://share","packageName":"com.instagram.android","fallback":"https://www.instagram.com/"},"ios":{"scheme":"instagram://share","bundleId":"com.burbn.instagram","trackId":"389801252","fallback":"https://www.instagram.com/"},"windows":{"scheme":"instagram://share","fallback":"https://www.instagram.com/"},"macos":{"scheme":"instagram://share","fallback":"https://www.instagram.com/"}}'>Instagram</a> &middot;
                     <a href="#" data-app='{"android":{"intent":"intent://www.youtube.com/watch?v=dQw4w9WgXcQ#Intent;scheme=https;package=com.google.android.youtube;end","scheme":"vnd.youtube:dQw4w9WgXcQ","packageName":"com.google.android.youtube","fallback":"https://youtu.be/dQw4w9WgXcQ"},"ios":{"universal":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","bundleId":"com.google.ios.youtube","trackId":"544007664","fallback":"https://youtu.be/dQw4w9WgXcQ"},"windows":{"fallback":"https://youtu.be/dQw4w9WgXcQ"},"macos":{"fallback":"https://youtu.be/dQw4w9WgXcQ"}}'>YouTube</a> &middot;
                     <a href="#" data-app='{"android":{"scheme":"nosuchapp2026://open","packageName":"com.example.nosuchapp","fallback":"https://example.com"},"ios":{"scheme":"nosuchapp2026://open","bundleId":"com.example.nosuchapp","fallback":"https://example.com"},"windows":{"scheme":"nosuchapp2026://open","fallback":"https://example.com"},"macos":{"scheme":"nosuchapp2026://open","fallback":"https://example.com"}}'>nothing installed</a>
+                </p>
+                <p class="note">
+                    <code>storeParams</code> takes a query string here and is passed as an object; it reaches
+                    the store pages only. <code>detectInstalled</code> asks Android Chrome whether the app is
+                    installed, which needs a web app manifest naming the app. This page has none, so the
+                    candidates stay the same here.
                 </p>
                 <span class="outlabel">the options object being passed</span>
                 <div class="out" id="app-options"></div>
@@ -1043,6 +1057,44 @@ enum SettingType {
     </section>
 
     <section>
+        <h2>escapeWebview(options?)</h2>
+        <p class="hint">
+            Reopens a page in the browser outside an in-app browser: KakaoTalk, LINE, other Android web views
+            and iOS 15 or 17 and later. Open this page inside such an app to try it; anywhere else it rejects
+            with <code>not-in-webview</code>. A second call for the same URL within <code>cooldown</code> ms,
+            with nothing pressed in between, rejects with <code>escape-cooldown</code>.
+        </p>
+        <div class="panel">
+            <pre class="code"><code class="language-typescript">escapeWebview(options?: EscapeWebviewOptions): Promise&lt;EscapeWebviewResult&gt;;
+
+interface EscapeWebviewOptions {
+    url?: URL | string;
+    cooldown?: number;
+}
+
+interface EscapeWebviewResult {
+    readonly route: 'kakaotalk' | 'line' | 'intent' | 'x-safari';
+    readonly url: string;
+    readonly verified: boolean;
+}
+
+type LaunchErrorCode = 'not-in-webview' | 'not-a-web-url' | 'no-escape-route' | 'escape-cooldown' | 'escape-failed';</code></pre>
+            <div class="field">
+                <label for="escape-url">url</label>
+                <div class="controls">
+                    <input type="text" id="escape-url" placeholder="this page" spellcheck="false" autocapitalize="off">
+                </div>
+                <label for="escape-cooldown">cooldown</label>
+                <div class="controls">
+                    <input type="text" id="escape-cooldown" placeholder="3000" spellcheck="false" autocapitalize="off">
+                    <button type="button" class="primary" id="escape-run">escapeWebview()</button>
+                </div>
+                <div class="out log" id="escape-out"></div>
+            </div>
+        </div>
+    </section>
+
+    <section>
         <h2>utils.getTrackId /&nbsp;utils.getProductId</h2>
         <p class="hint">
             Store identifiers resolved from a bundle id or a package family name, so a store fallback can be
@@ -1219,12 +1271,17 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
             row('debug', function () { return LaunchKit.debug; }),
             row('utils.canOpenIntent', function () { return LaunchKit.utils.canOpenIntent; }),
             row('utils.canOpenUniversal', function () { return LaunchKit.utils.canOpenUniversal; }),
-            row('utils.canOpenSetting', function () { return LaunchKit.utils.canOpenSetting; })
+            row('utils.canOpenSetting', function () { return LaunchKit.utils.canOpenSetting; }),
+            row('utils.canEscapeWebview', function () { return LaunchKit.utils.canEscapeWebview; }),
+            row('utils.userActivation', function () { return LaunchKit.utils.userActivation; })
         ];
 
         function renderEnvironment() {
             for (var i = 0; i < refreshers.length; i++) refreshers[i]();
         }
+
+        // `userActivation` changes with every press.
+        document.addEventListener('click', renderEnvironment);
 
         document.getElementById('debug-toggle').addEventListener('click', function () {
             LaunchKit.debug = !LaunchKit.debug;
@@ -1263,6 +1320,8 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
         var appOptionsOut = document.getElementById('app-options');
         var appLog = logger(document.getElementById('app-out'));
         var appFallbackFn = document.getElementById('app-fallback-fn');
+        var appDetectInstalled = document.getElementById('app-detect-installed');
+        var DETECT_INSTALLED = ['auto', 'strict', 'off'];
         var APP_ORDER = ['android', 'ios', 'windows', 'macos'];
         var APP_FIELDS = {
             android: [
@@ -1271,6 +1330,7 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
                 ['packageName', 'text', 'com.instagram.android'],
                 ['fallback', 'text', 'https://www.instagram.com/'],
                 ['timeout', 'text', ''],
+                ['storeParams', 'text', ''],
                 ['allowIntent', 'switch', true],
                 ['allowAppStore', 'switch', false],
                 ['allowWebStore', 'switch', false],
@@ -1283,6 +1343,7 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
                 ['trackId', 'text', '389801252'],
                 ['fallback', 'text', 'https://www.instagram.com/'],
                 ['timeout', 'text', ''],
+                ['storeParams', 'text', ''],
                 ['allowAppStore', 'switch', false],
                 ['allowWebStore', 'switch', false],
                 ['assumeAllowedInApp', 'switch', false]
@@ -1293,6 +1354,7 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
                 ['productId', 'text', ''],
                 ['fallback', 'text', 'https://www.instagram.com/'],
                 ['timeout', 'text', ''],
+                ['storeParams', 'text', ''],
                 ['allowAppStore', 'switch', false],
                 ['allowWebStore', 'switch', false]
             ],
@@ -1302,6 +1364,7 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
                 ['trackId', 'text', ''],
                 ['fallback', 'text', 'https://www.instagram.com/'],
                 ['timeout', 'text', ''],
+                ['storeParams', 'text', ''],
                 ['allowAppStore', 'switch', false],
                 ['allowWebStore', 'switch', false]
             ]
@@ -1509,6 +1572,33 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
             schedulePreview();
         }
 
+        // `referrer=campaign&cid=42` as `{referrer: 'campaign', cid: '42'}`; `null` when empty.
+        // The kit encodes the values itself, so an already encoded one is decoded first.
+        function decodeValue(value) {
+            try {
+                return decodeURIComponent(value);
+            } catch (_) {
+                return value;
+            }
+        }
+
+        function parseParams(text) {
+            var pairs = text.split('&');
+            var params = {};
+            var found = false;
+
+            for (var i = 0; i < pairs.length; i++) {
+                var index = pairs[i].indexOf('=');
+
+                if (index < 1) continue;
+
+                params[decodeValue(pairs[i].substring(0, index))] = decodeValue(pairs[i].substring(index + 1));
+                found = true;
+            }
+
+            return found ? params : null;
+        }
+
         function infoFor(os) {
             var fields = APP_FIELDS[os];
             var info = {};
@@ -1533,6 +1623,14 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
                     continue;
                 }
 
+                if (key === 'storeParams') {
+                    var params = parseParams(input.value);
+
+                    if (params !== null) info[key] = params;
+
+                    continue;
+                }
+
                 if (input.value !== '') info[key] = input.value;
             }
 
@@ -1548,6 +1646,7 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
                 ios: infoFor('ios'),
                 windows: infoFor('windows'),
                 macos: infoFor('macos'),
+                detectInstalled: appDetectInstalled.value,
                 onAttempt: onAttempt
             };
         }
@@ -1570,6 +1669,15 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
 
         for (var o = 0; o < APP_ORDER.length; o++) buildPanel(APP_ORDER[o]);
 
+        for (var d = 0; d < DETECT_INSTALLED.length; d++) {
+            var detectOption = document.createElement('option');
+
+            detectOption.value = DETECT_INSTALLED[d];
+            detectOption.textContent = 'detectInstalled: ' + DETECT_INSTALLED[d];
+            appDetectInstalled.appendChild(detectOption);
+        }
+
+        appDetectInstalled.addEventListener('change', renderAppOptions);
         appFallbackFn.addEventListener('change', syncFallback);
 
         function defaultFor(os, key) {
@@ -1802,6 +1910,25 @@ getProductId(packageFamilyName: string): Promise&lt;string | undefined&gt;;</cod
             }, function (error) {
                 settingOut.className = 'out error';
                 settingOut.textContent = String(error);
+            });
+        });
+
+        var escapeLog = logger(document.getElementById('escape-out'));
+
+        document.getElementById('escape-run').addEventListener('click', function () {
+            var url = document.getElementById('escape-url').value;
+            var cooldown = parseInt(document.getElementById('escape-cooldown').value, 10);
+            var options = {};
+
+            if (url !== '') options.url = url;
+            if (!isNaN(cooldown)) options.cooldown = cooldown;
+
+            escapeLog('escapeWebview()');
+
+            LaunchKit.escapeWebview(options).then(function (result) {
+                escapeLog('resolved  route=' + result.route + '  verified=' + result.verified + '  ' + result.url);
+            }, function (error) {
+                escapeLog(failure(error));
             });
         });
 

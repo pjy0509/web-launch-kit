@@ -643,9 +643,10 @@
         }
 
         var strings = resolveStrings(LocaleKit);
+        var link = readLink(info);
 
         document.documentElement.dir = LocaleKit.rtl ? 'rtl' : 'ltr';
-        run.textContent = strings.openApp;
+        run.textContent = link.hosts.length === 0 ? strings.openApp : strings.open.replace('{app}', link.hosts.join(', '));
         guide.textContent = strings.guide;
 
         function reveal() {
@@ -655,18 +656,24 @@
             cta.hidden = false;
         }
 
-        function launch() {
-            LaunchKit.app(payload).then(reveal, reveal);
+        function launch(candidates) {
+            var options = {};
+
+            options[os] = candidates;
+            LaunchKit.app(options).then(reveal, reveal);
         }
 
-        run.addEventListener('click', launch);
+        run.addEventListener('click', function () {
+            launch(link.tapped);
+        });
 
         loadIdentity(LocaleKit, info, os, function (identity) {
             if (identity === null) return;
 
             if (identity.name) {
                 name.textContent = identity.name;
-                run.textContent = strings.open.replace('{app}', identity.name);
+
+                if (link.hosts.length === 0) run.textContent = strings.open.replace('{app}', identity.name);
             }
 
             if (identity.logo) {
@@ -682,7 +689,112 @@
             }
         });
 
-        setTimeout(launch, 1000);
+        setTimeout(function () {
+            launch(link.automatic);
+        }, 1000);
+    }
+
+    // Anyone can write this link. App addresses open by themselves; a web address opens on a tap only,
+    // with its host on the button, and an address that would run script here is dropped.
+    function readLink(info) {
+        var link = {automatic: {}, tapped: {}, hosts: []};
+        var fields = ['scheme', 'universal', 'fallback', 'intent'];
+
+        for (var key in info) {
+            if (Object.prototype.hasOwnProperty.call(info, key)) link.automatic[key] = link.tapped[key] = info[key];
+        }
+
+        function addHost(host) {
+            if (host !== '' && link.hosts.indexOf(host) === -1) link.hosts.push(host);
+        }
+
+        for (var i = 0; i < fields.length; i++) {
+            var field = fields[i];
+
+            if (typeof info[field] === 'undefined') continue;
+
+            delete link.automatic[field];
+
+            var target = typeof info[field] === 'string' ? resolveAddress(info[field]) : null;
+            var intent = target !== null && target.protocol === 'intent:' ? readIntent(info[field]) : null;
+
+            if (target === null || isScript(target.protocol) || (target.protocol === 'intent:' && intent === null)) {
+                delete link.tapped[field];
+            } else if (/^https?:$/.test(target.protocol)) {
+                addHost(target.host);
+            } else if (target.protocol === 'intent:') {
+                for (var h = 0; h < intent.hosts.length; h++) addHost(intent.hosts[h]);
+
+                if (intent.automatic !== null) link.automatic[field] = intent.automatic;
+            } else {
+                link.automatic[field] = info[field];
+            }
+        }
+
+        return link;
+    }
+
+    function isScript(protocol) {
+        return /^(?:javascript|vbscript|data):$/i.test(protocol);
+    }
+
+    // The browser's own parser: the address is read the way a navigation would read it.
+    function resolveAddress(url) {
+        try {
+            var anchor = document.createElement('a');
+
+            anchor.href = url;
+
+            return {protocol: anchor.protocol, host: anchor.host};
+        } catch (error) {
+            return null;
+        }
+    }
+
+    // Android opens the decoded `scheme=` + ':' + what follows `intent:`, or what follows alone without one,
+    // and `S.browser_fallback_url` when the app is missing. Returns `null` for an address that would run script.
+    function readIntent(url) {
+        url = url.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]*intent:/i, '');
+
+        var hash = url.lastIndexOf('#');
+        var clauses = hash === -1 ? [] : url.substring(hash + 1).split(';');
+        var body = hash === -1 ? url : url.substring(0, hash);
+        var scheme = '';
+        var kept = [];
+        var hosts = [];
+
+        for (var i = 0; i < clauses.length; i++) {
+            var index = clauses[i].indexOf('=');
+            var key = decodePercent(clauses[i].substring(0, index === -1 ? 0 : index));
+            var value = decodePercent(clauses[i].substring(index + 1));
+
+            if (key === 'S.browser_fallback_url') {
+                var fallback = resolveAddress(value);
+
+                if (fallback !== null && fallback.host !== '') hosts.push(fallback.host);
+
+                continue;
+            }
+
+            if (key === 'scheme') scheme = value + ':';
+
+            kept.push(clauses[i]);
+        }
+
+        // Without a scheme the address would be read against this page: a stand-in keeps it an app address.
+        var page = resolveAddress(scheme === '' && !/^[a-z][a-z\d+.\-]*:/i.test(body) ? 'intent:' + body : scheme + body);
+
+        if (page === null || isScript(page.protocol)) return null;
+        if (/^https?:$/.test(page.protocol)) return {automatic: null, hosts: [page.host].concat(hosts)};
+
+        return {automatic: 'intent:' + body + '#' + kept.join(';'), hosts: hosts};
+    }
+
+    // `decodeURIComponent` throws on a malformed sequence, where Android decodes the rest.
+    function decodePercent(value) {
+        return value.replace(/%([0-9a-f]{2})/gi, function (match, code) {
+            return String.fromCharCode(parseInt(code, 16));
+        });
     }
 
     var STORE_API = 'https://store-scrapper.onrender.com';

@@ -32,6 +32,7 @@ const CACHE_PREFIX: string = 'web-launch-kit:';
 const TRACK_ID = 'track-id';
 const PRODUCT_ID = 'product-id';
 const ID_CACHE_TTL: number = 1000 * 60 * 60;
+const FAILURE_TTL: number = 1000 * 30;
 
 function toCacheKey(mode: string, query: string): string {
     return CACHE_PREFIX + mode + ':' + query;
@@ -303,70 +304,65 @@ function parseGetTrackIdResponse(response: IOSAndMacOSLookupAppInfo | undefined)
 }
 
 /**
- * A lookup that found nothing, kept in memory only so the blocking lookup inside `app()`
+ * Lookups that gave no id, kept in memory only so the blocking lookup inside `app()`
  * is not repeated on every call. A reload asks again.
+ *
+ * `MISSES`: the store answered that it has no such app. `FAILURES`: no answer (offline,
+ * an error status), kept briefly and only against the blocking lookup.
  */
 const MISSES: Record<string, number> = Object.create(null);
+const FAILURES: Record<string, number> = Object.create(null);
 
-function hasMissed(mode: string, query: string): boolean {
+function isKept(expiries: Record<string, number>, mode: string, query: string): boolean {
     const key: string = toCacheKey(mode, query);
-    const expiry: number | undefined = MISSES[key];
+    const expiry: number | undefined = expiries[key];
 
     if (typeof expiry === 'undefined') return false;
     if (expiry >= getNow()) return true;
 
-    delete MISSES[key];
+    delete expiries[key];
 
     return false;
 }
 
-function remember(mode: string, query: string, id: string | undefined): void {
-    if (typeof id === 'undefined') MISSES[toCacheKey(mode, query)] = getNow() + ID_CACHE_TTL;
-    else idCache.set(mode, query, id);
+function remember<R>(mode: string, query: string, response: R | undefined, parse: (response: R | undefined) => string | undefined): string | undefined {
+    let id: string | undefined;
+
+    try {
+        id = parse(response);
+    } catch (_: unknown) {
+        id = undefined;
+    }
+
+    if (typeof id !== 'undefined') idCache.set(mode, query, id);
+    else if (typeof response === 'undefined') FAILURES[toCacheKey(mode, query)] = getNow() + FAILURE_TTL;
+    else MISSES[toCacheKey(mode, query)] = getNow() + ID_CACHE_TTL;
+
+    return id;
 }
 
 function lookupSync<R>(mode: string, query: string, url: string, parse: (response: R | undefined) => string | undefined): string | undefined {
     const cached: string | undefined = idCache.get(mode, query);
 
     if (typeof cached !== 'undefined') return cached;
-    if (hasMissed(mode, query)) return undefined;
+    if (isKept(MISSES, mode, query) || isKept(FAILURES, mode, query)) return undefined;
 
     // IE 9: nothing is asked and no miss kept, so `utils.*` can still find the id by XDomainRequest.
     const xhr: XMLHttpRequest | undefined = createCrossOriginXHR();
 
     if (typeof xhr === 'undefined') return undefined;
 
-    let id: string | undefined;
-
-    try {
-        id = parse(requestSync<R>(xhr, url));
-    } catch (_: unknown) {
-        id = undefined;
-    }
-
-    remember(mode, query, id);
-
-    return id;
+    return remember<R>(mode, query, requestSync<R>(xhr, url), parse);
 }
 
 function lookupAsync<R>(mode: string, query: string, url: string, parse: (response: R | undefined) => string | undefined): Promise<string | undefined> {
     const cached: string | undefined = idCache.get(mode, query);
 
     if (typeof cached !== 'undefined') return Promise.resolve(cached);
-    if (hasMissed(mode, query)) return Promise.resolve(undefined);
+    if (isKept(MISSES, mode, query)) return Promise.resolve(undefined);
 
     return requestAsync<R>(url).then(function (response: R | undefined): string | undefined {
-        let id: string | undefined;
-
-        try {
-            id = parse(response);
-        } catch (_: unknown) {
-            id = undefined;
-        }
-
-        remember(mode, query, id);
-
-        return id;
+        return remember<R>(mode, query, response, parse);
     });
 }
 

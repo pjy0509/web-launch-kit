@@ -137,7 +137,8 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 - 후보는 지정했고 현재 환경에서 열 수 있을 때만 시도합니다(`canOpenIntent`, `canOpenUniversal`, [브라우저 지원](#브라우저-지원)의 인앱 브라우저).
 - 네이티브 스토어에는 `allowAppStore: true`, 스토어 페이지에는 `allowWebStore: true`가 필요합니다. 두 옵션의 기본값은 꺼짐입니다. 두 후보 모두 스토어 ID도 필요합니다: `packageName`(안드로이드), `trackId` 또는 `bundleId`(iOS, macOS), `productId` 또는 `packageFamilyName`(Windows).
 - http(s) `fallback`은 페이지를 교체하고 바로 이행됩니다. 뒤의 스토어 후보는 실행되지 않습니다. 스토어까지 시도하려면 `fallback`을 지정하지 않거나 함수로 지정합니다.
-- 함수 `fallback`은 호출됩니다. 정상 반환하면 `'fallback'`으로 이행되고, 예외가 발생하면 스토어 후보를 시도합니다.
+- 함수 `fallback`은 호출되고, 반환한 Promise는 끝날 때까지 기다립니다. 정상적으로 끝나면 `'fallback'`으로 이행되고, 예외가 발생하거나 Promise가 거부되면 스토어 후보를 시도합니다.
+- `javascript:`, `vbscript:`, `data:` URL은 열지 않습니다. 해당 후보는 실패로 처리하고 다음 후보를 시도합니다.
 - 호출이 진행 중일 때 다시 호출하면 같은 Promise를 반환합니다.
 
 | 옵션 | OS | 설명 |
@@ -165,8 +166,17 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 ### 안드로이드 intent
 
 - `intent`를 지정하면 비어 있는 `scheme`, `packageName`, `fallback`을 `intent`의 `scheme=`, `package=`, http(s) `S.browser_fallback_url`로 채웁니다.
-- `intent` 없이 `scheme`을 지정하면 `scheme`으로 `intent`를 생성합니다. 생성한 `intent`의 `S.browser_fallback_url`은 `fallback` URL이고, `fallback` URL이 없으면 `packageName`이 있을 때 `market://` URL입니다.
-- `S.browser_fallback_url`이 있으면 앱이 없을 때 브라우저가 첫 후보 안에서 폴백을 직접 엽니다. 일반 `scheme` 후보는 실행되지 않습니다.
+- `intent` 없이 `scheme`을 지정하면 `scheme`으로 `intent`를 생성합니다.
+
+  | `fallback` | 스토어 | `package=` | `S.browser_fallback_url` |
+  | --- | --- | --- | --- |
+  | http(s) URL | 무관 | `packageName` | `fallback` |
+  | 없음 | 허용 | `packageName` | Google Play 페이지 |
+  | 없음 | 허용 안 함 | 없음 | 없음 |
+  | 함수, 기타 URL | 무관 | 없음 | 없음 |
+
+- 앱이 없으면 브라우저가 첫 후보 안에서 `S.browser_fallback_url`을 직접 엽니다. 뒤의 후보는 실행되지 않습니다. `package=`만 있으면 Google Play를 엽니다.
+- `package=`가 없으면 같은 스킴을 처리하는 다른 앱이 열릴 수 있습니다. 스킴이 겹칠 수 있으면 `fallback`에 http(s) URL을 지정합니다. `packageName`의 앱만 열립니다.
 - `allowIntent: false`면 후보를 `scheme`, `fallback`, 스토어 순으로 시도합니다. 직접 지정한 `intent`도 제외되지만, `intent`에서 파싱한 스킴·패키지·폴백은 사용합니다.
 
 ### 후보 판정
@@ -199,8 +209,8 @@ flowchart TD
     dropStore --> next
     dropApp --> next
     next["onAttempt(attempt), 다음 후보"] --> fn{"함수 fallback?"}
-    fn -->|예| invoke["함수 호출"]
-    invoke --> threw{"예외 발생?"}
+    fn -->|예| invoke["함수 호출, Promise 대기"]
+    invoke --> threw{"예외 발생 또는 거부?"}
     threw -->|아니요| resolved
     threw -->|예| more
     fn -->|아니요| cordova{"Cordova?"}
@@ -242,7 +252,7 @@ flowchart TD
 
 - 비어 있는 `trackId`나 `productId`는 스토어가 허용된 경우에만 `app()` 안에서 동기 요청으로 조회합니다. 조회를 건너뛰려면 페이지를 불러올 때 `utils.getTrackId` / `utils.getProductId`를 호출하거나 `trackId` / `productId`를 지정합니다.
 - `utils.getTrackId`와 `utils.getProductId`는 같은 ID를 비동기로 조회합니다. 거부되지 않으며, 실패하면 `undefined`로 이행됩니다.
-- 찾은 ID는 `localStorage`에 1시간 보관합니다. `localStorage`를 사용할 수 없으면 메모리에 보관합니다. 찾지 못한 결과는 메모리에 1시간 보관하고, 1시간이 지나거나 새로고침하기 전에는 다시 조회하지 않습니다.
+- 찾은 ID는 `localStorage`에 1시간 보관합니다. `localStorage`를 사용할 수 없으면 메모리에 보관합니다. 스토어에 앱이 없다는 결과는 메모리에 1시간, 실패한 요청은 30초 동안 보관합니다. 보관하는 동안 `app()`은 다시 조회하지 않습니다. `utils.*`는 실패한 요청을 바로 다시 조회합니다.
 - `ProductId`는 마켓별로 보관합니다. `getProductId`에는 `app()`과 같은 `language` / `country`를 지정합니다.
 
 | | trackId | ProductId |
@@ -261,7 +271,7 @@ flowchart TD
 
 - `language`와 `country`는 스토어 페이지에만 적용됩니다.
 - 국가는 alpha-2 코드인 `country`이고, 없으면 `language`의 지역(`ko-KR` → `KR`)이나 추정 지역(`ko` → `KR`, web-locale-kit의 `maximize`)입니다. 둘 다 없으면 국가를 생략합니다. `KOR`, `419`는 사용하지 않습니다.
-- `storeParams`는 네이티브 스토어 URL, 스토어 페이지, 생성한 intent 안의 `market://` URL에 URL 인코딩해 추가합니다. intent의 `package=`는 바뀌지 않습니다.
+- `storeParams`는 네이티브 스토어 URL, 스토어 페이지, 생성한 intent 안의 Google Play 페이지에 URL 인코딩해 추가합니다. intent의 `package=`는 바뀌지 않습니다.
 - `storeParams`의 이름은 변환하지 않습니다. 스토어마다 이름이 다릅니다: Google Play `referrer`, App Store `ct`·`pt`, Microsoft Store `cid`.
 
 ```js
@@ -331,7 +341,7 @@ await LaunchKit.mail({
 
 | 메서드 | URL |
 | --- | --- |
-| `telephone` | `to`의 숫자, `+`, `*`, `#`만 남긴 `tel:` |
+| `telephone` | `to`의 숫자, `+`, `*`, `#`(`%23`으로 변환), `,`(일시 정지)만 남긴 `tel:` · 내선 번호(`내선 12`, `ext. 12`, `x12`, `;ext=12`)는 `,12` |
 | `message` | 각 `to`의 숫자, `+`, `-`, `.`만 남겨 `,`로 연결한 `sms:` · `body`는 iOS 8 이상 `&body=`, iOS 8 미만 `;body=`, 기타 `?body=` |
 | `mail` | `to`, `cc`, `bcc`, `subject`, `body`를 RFC 6068로 인코딩한 `mailto:` · `body` 줄바꿈은 CRLF |
 
@@ -362,6 +372,7 @@ await LaunchKit.map({ directions: { destination: 'Seoul Station', origin: [37.56
 - 폴백은 `fallback` 옵션(URL 또는 함수)이고, 없으면 Google Maps URL입니다.
 - `directions`, `coordinate`, `query`를 함께 지정하면 `directions`, `coordinate` 순으로 우선합니다.
 - `label`은 iOS, macOS, Windows에서 `coordinate` 핀의 이름이 됩니다. 안드로이드는 `label`을 생략합니다.
+- `zoom`은 OS의 지도 URL에 적용됩니다. Google Maps URL에는 확대 수준이 없습니다.
 - 안드로이드에서 경로는 폴백만 엽니다.
 - Windows에서는 `bingmaps:`가 대부분 실패하고 폴백이 열립니다.
 - `onAttempt`는 `app()`과 같이 동작합니다.
@@ -385,12 +396,17 @@ const tree = await LaunchKit.filepicker({ directory: true })
 | `startIn` | 시작 폴더: `'desktop'`, `'documents'`, `'downloads'`, `'music'`, `'pictures'`, `'videos'` |
 
 - `showOpenFilePicker` / `showDirectoryPicker`를 사용하고, 없으면 숨긴 `<input type="file">`(폴더는 `webkitdirectory`)을 사용합니다. `id`와 `startIn`은 File System Access API에만 적용됩니다.
+- 교차 출처 프레임에서도 숨긴 입력란을 사용합니다. 파일 선택에서는 `accept`에 점을 포함해 16자보다 긴 확장자나 파라미터가 있는 MIME 타입 등 `showOpenFilePicker`가 거부하는 값이 있을 때도 사용합니다.
 - `showDirectoryPicker`는 `accept`로 거르지 않습니다.
 - 폴더의 파일에는 `webkitRelativePath`가 `<폴더>/<경로>` 형식으로 포함됩니다.
 - 취소하면 `[]`로 이행됩니다. 입력란의 `cancel` 이벤트가 없는 엔진에서는 다음과 같이 동작합니다.
   - 파일을 고르지 않고 페이지가 포커스를 되찾으면 1초 뒤 취소로 판정
   - 페이지를 클릭하면 취소로 판정
   - 새 `filepicker()` 호출이 대기 중인 호출을 취소
+- 이 이벤트가 없는 엔진에서 다음 경우의 취소는 페이지를 다시 클릭할 때 알 수 있습니다.
+  - 폴더 선택: 포커스가 돌아온 뒤 한참 지나 파일이 도착할 수 있음
+  - macOS Safari에서 `accept`에 `image/jpeg`처럼 이미지 형식을 지정한 경우: Safari가 HEIC 사진을 변환한 뒤 전달함. `image/*`는 해당 없음
+  - iOS에서 선택 메뉴나 파일 앱 시트를 닫은 경우: 페이지의 포커스가 바뀌지 않음
 
 ## 시스템 설정
 
@@ -402,19 +418,20 @@ if (LaunchKit.utils.canOpenSetting) {
 
 | `SettingType` | 안드로이드 `android.settings.` | Windows `ms-settings:` | macOS 13 이상 `x-apple.systempreferences:` | macOS 10.10–12 `x-apple.systempreferences:` |
 | --- | --- | --- | --- | --- |
-| `General`(기본값) | `SETTINGS` | `system` | `com.apple.General-Settings.extension` | (콜론 뒤 없음) |
+| `General`(기본값) | `SETTINGS` | `system` | `com.apple.systempreferences.GeneralSettings` | (콜론 뒤 없음) |
 | `Network` | `WIFI_SETTINGS` | `network` | `com.apple.Network-Settings.extension` | `com.apple.preference.network` |
 | `Display` | `DISPLAY_SETTINGS` | `display` | `com.apple.Displays-Settings.extension` | `com.apple.preference.displays` |
 | `Appearance` | `DISPLAY_SETTINGS` | `colors` | `com.apple.Appearance-Settings.extension` | `com.apple.preference.general`(10.14 이상) · 콜론 뒤 없음(10.14 미만) |
 | `Accessibility` | `ACCESSIBILITY_SETTINGS` | `easeofaccess` | `com.apple.Accessibility-Settings.extension` | `com.apple.preference.universalaccess` |
-| `Battery` | `BATTERY_SAVER_SETTINGS` | `batterysaver` | `com.apple.Battery-Settings.extension` | `com.apple.preference.energysaver` |
+| `Battery` | `BATTERY_SAVER_SETTINGS` | `batterysaver` | `com.apple.Battery-Settings.extension` | `com.apple.preference.battery`(10.15 이상) · `com.apple.preference.energysaver`(10.15 미만) |
 | `Datetime` | `DATE_SETTINGS` | `dateandtime` | `com.apple.Date-Time-Settings.extension` | `com.apple.preference.datetime` |
 | `Language` | `LOCALE_SETTINGS` | `regionlanguage` | `com.apple.Localization-Settings.extension` | `com.apple.Localization` |
 | `Accounts` | `SYNC_SETTINGS` | `emailandaccounts` | `com.apple.Internet-Accounts-Settings.extension` | `com.apple.preferences.internetaccounts` |
 | `Storage` | `INTERNAL_STORAGE_SETTINGS` | `storagesense` | `com.apple.settings.Storage` | (콜론 뒤 없음) |
 
 - 안드로이드는 해당 화면, 일반 설정 순으로 시도합니다. 화면에 필요한 버전(접근성: Android 2.0, 배터리: 5.1, 계정·저장공간: 1.5)보다 낮으면 일반 설정을 엽니다.
-- URL마다 750 ms를 기다립니다. `canOpenSetting`이 `false`인 환경과 어떤 URL도 열리지 않을 때 `Error`로 거부됩니다.
+- URL마다 750 ms를 기다립니다. `canOpenSetting`이 `false`인 환경, `SettingType`에 없는 값, 어떤 URL도 열리지 않을 때 `Error`로 거부됩니다.
+- Safari와 Firefox는 macOS 10.15 이상을 모두 10.15로 표시합니다. 마지막 열의 URL을 사용합니다.
 
 ## 인앱 브라우저 탈출
 
@@ -434,7 +451,7 @@ await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
 | `kakaotalk` | 카카오톡(안드로이드, iOS) | `kakaotalk://web/openExternal?url=<URL>` | `true` |
 | `line` | LINE(안드로이드, iOS) | `openExternalBrowser=1`을 추가한 URL | `false` |
 | `intent` | `canOpenIntent`가 `true`인 기타 안드로이드 웹뷰 | Chrome용 `intent://`(`package=com.android.chrome`) | `true` |
-| `x-safari` | iOS 15, iOS 17 이상의 기타 iOS 웹뷰(Facebook, Instagram 제외) | `x-safari-<URL>` | `true` |
+| `x-safari` | iOS 15, iOS 17 이상의 기타 iOS 웹뷰(Facebook, Instagram, Threads 제외) | `x-safari-<URL>` | `true` |
 
 - `verified: false`는 탈출을 실행했지만 결과를 확인할 수 없다는 뜻입니다. LINE 경로는 같은 페이지에서 URL을 엽니다. 떠난 경우와 남은 경우를 구분할 수 없습니다.
 - `x-safari-`는 문서화되지 않은 스킴입니다. 기본 브라우저와 관계없이 항상 Safari를 엽니다. iOS 16은 `x-safari-`를 무시합니다.
@@ -450,9 +467,9 @@ await LaunchKit.escapeWebview({ cooldown: 5000 })  // ms, 기본값 3000, 0이�
 `escape-cooldown`은 다음 조건을 모두 충족할 때만 발생합니다.
 
 - 같은 탭이 `cooldown` ms 안에 같은 URL로 탈출함
-- `navigator.userActivation.isActive`가 `false`
+- `navigator.userActivation.isActive`가 `false`이거나, 엔진에 `navigator.userActivation`이 없고 경로가 `line`임
 
-사용자가 버튼을 다시 누르면 통과합니다. `navigator.userActivation`이 없는 엔진에서는 거부하지 않습니다.
+사용자가 버튼을 다시 누르면 통과합니다. `navigator.userActivation`이 없는 엔진은 `line` 경로에서만 거부하며, `cooldown` 안에 다시 누른 경우도 거부합니다.
 
 ## 콘솔에서 테스트하기
 
@@ -473,6 +490,7 @@ await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
 - 메서드는 클릭이나 탭 핸들러(사용자 제스처) 안에서 호출합니다. 핸들러 밖에서도 `app()`은 모든 후보를 시도합니다.
 - 이행된 경로는 페이지가 떠난 것으로 판정되었다는 뜻입니다. 앱이 열렸다는 보장은 아닙니다.
 - 현재 페이지와 같은 도메인의 유니버설 링크는 앱이 아닌 브라우저에서 열립니다.
+- 안드로이드의 데스크톱 사이트에서는 라이브러리를 불러올 때 `blob:` URL로 `SharedWorker`를 시작합니다. CSP가 있는 페이지에는 `worker-src blob:`이 필요합니다. 없으면 브라우저가 위반을 기록하고, 모든 메서드는 정상 동작합니다.
 
 ## 브라우저 지원
 
@@ -496,10 +514,10 @@ await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
 | `Promise` | Chrome 32+, Edge 12+, Firefox 29+, Safari 8+ · IE 없음 | 폴리필 필요 |
 | `fetch` | Chrome 42+, Edge 14+, Firefox 39+, Safari 10.1+ · IE 없음 | `utils.getTrackId` / `getProductId`는 `XMLHttpRequest` 사용 |
 | 교차 출처 `XMLHttpRequest` | IE 10+, Chrome 4+, Firefox 3.5+, Safari 4+ | `utils.getTrackId` / `getProductId`는 https 페이지에서만 `XDomainRequest` 사용 · `app()`은 ID를 조회하지 않음: `trackId` / `productId`를 지정하거나 `utils.*`를 먼저 호출 |
-| `navigator.userActivation` | Chrome 72+, Firefox 120+, Safari 16.4+ | `userActivation`은 `'unknown'` · 탈출 쿨다운은 거부하지 않음 |
+| `navigator.userActivation` | Chrome 72+, Firefox 120+, Safari 16.4+ | `userActivation`은 `'unknown'` · 탈출 쿨다운은 `line` 경로에서만 거부 |
 | `navigator.getInstalledRelatedApps` | Chrome for Android 84+ | `detectInstalled`는 호출하지 않음 |
 | `showOpenFilePicker` / `showDirectoryPicker` | Chrome·Edge 86+, Chrome for Android 132+ · Firefox, Safari 없음 | 숨긴 `<input type="file">` |
-| 입력란의 `cancel` 이벤트 | Chrome 113+, Firefox 91+, Safari 16.4+ | 페이지가 포커스를 되찾고 1초 뒤 취소로 이행 |
+| 입력란의 `cancel` 이벤트 | Chrome 113+, Firefox 91+, Safari 16.4+ | 페이지가 포커스를 되찾고 1초 뒤, 또는 다음 클릭 때 취소로 이행 |
 | `Intl.Locale` | Chrome 74+, Firefox 75+, Safari 14+ · IE 없음 | 추정 지역은 web-locale-kit 내장 표에서 조회 |
 
 버전은 MDN browser-compat-data 기준입니다.

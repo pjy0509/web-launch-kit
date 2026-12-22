@@ -137,7 +137,8 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 - A candidate is tried only when given and when the environment can open it (`canOpenIntent`, `canOpenUniversal`, and the in-app browsers under [Browser support](#browser-support)).
 - The native store needs `allowAppStore: true` and the store page `allowWebStore: true`; both are off by default. Both also need the store id: `packageName` (Android), `trackId` or `bundleId` (iOS, macOS), `productId` or `packageFamilyName` (Windows).
 - An http(s) `fallback` replaces the page and resolves at once. The store candidates after it do not run: to reach the store, leave `fallback` out or pass a function.
-- A function `fallback` is called. Returning resolves `'fallback'`; throwing moves on to the store.
+- A function `fallback` is called, and a promise it returns is waited for. `app()` then resolves `'fallback'`; a throw or a rejection moves on to the store.
+- `javascript:`, `vbscript:` and `data:` URLs are never opened. Such a candidate fails and the next one runs.
 - A second call while one is pending returns the same promise.
 
 | Option | OS | Description |
@@ -165,8 +166,17 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 ### Android intents
 
 - An `intent` fills a missing `scheme`, `packageName` and `fallback` from its `scheme=`, `package=` and an http(s) `S.browser_fallback_url`.
-- A `scheme` without an `intent` gets one built from it. Its `S.browser_fallback_url` is the `fallback` URL, else the `market://` URL when `packageName` is given.
-- With that key, the browser opens the fallback itself during the first candidate when the app is missing, and the plain `scheme` never runs.
+- A `scheme` without an `intent` gets one built from it:
+
+  | `fallback` | Store | `package=` | `S.browser_fallback_url` |
+  | --- | --- | --- | --- |
+  | http(s) URL | any | `packageName` | the `fallback` |
+  | none | allowed | `packageName` | the Google Play page |
+  | none | not allowed | none | none |
+  | function, other URL | any | none | none |
+
+- When the app is missing, the browser opens `S.browser_fallback_url` itself during the first candidate, and the later candidates never run. With `package=` alone it opens Google Play.
+- Without `package=`, any app that handles the same scheme can open. Where other apps share the scheme, pass an http(s) `fallback`: only the app of `packageName` opens.
 - With `allowIntent: false` the candidates run in order: `scheme`, `fallback`, the store. A given `intent` is dropped too; the scheme, package and fallback parsed from it are still used.
 
 ### How a candidate is judged
@@ -199,8 +209,8 @@ flowchart TD
     dropStore --> next
     dropApp --> next
     next["onAttempt(attempt), next candidate"] --> fn{"Function fallback?"}
-    fn -->|yes| invoke["Call it"]
-    invoke --> threw{"Threw?"}
+    fn -->|yes| invoke["Call it, wait for its promise"]
+    invoke --> threw{"Threw or rejected?"}
     threw -->|no| resolved
     threw -->|yes| more
     fn -->|no| cordova{"Cordova?"}
@@ -242,7 +252,7 @@ flowchart TD
 
 - A missing `trackId` or `productId` is looked up inside `app()` with a blocking request, only when a store is allowed. To skip it, call `utils.getTrackId` / `utils.getProductId` when the page loads, or pass `trackId` / `productId`.
 - `utils.getTrackId` and `utils.getProductId` look up the same ids without blocking. They never reject; a failure resolves `undefined`.
-- A found id is kept for one hour in `localStorage`, in memory where storage is unusable. A miss is kept in memory for one hour and is not looked up again until then or a reload.
+- A found id is kept for one hour in `localStorage`, in memory where storage is unusable. An app the store does not have is kept in memory for one hour, a failed request for 30 seconds. Within that time `app()` does not look it up again; `utils.*` repeat a failed request at once.
 - A `ProductId` is kept per market. Pass `getProductId` the same `language` / `country` as `app()`.
 
 | | trackId | ProductId |
@@ -261,7 +271,7 @@ flowchart TD
 
 - `language` and `country` apply to the store page only.
 - The country is `country` when it is an alpha-2 code, else the region of `language` (`ko-KR` → `KR`) or its likely region (`ko` → `KR`, from web-locale-kit's `maximize`). Without either, the country is left out. `KOR` and `419` are not used.
-- `storeParams` are URL-encoded and added to the native store URL, the store page and the `market://` URL inside a built intent. The intent's `package=` is never changed.
+- `storeParams` are URL-encoded and added to the native store URL, the store page and the Google Play page inside a built intent. The intent's `package=` is never changed.
 - `storeParams` names are sent as given. Each store has its own: Google Play `referrer`, App Store `ct` and `pt`, Microsoft Store `cid`.
 
 ```js
@@ -331,7 +341,7 @@ await LaunchKit.mail({
 
 | Method | URL |
 | --- | --- |
-| `telephone` | `tel:` with digits, `+`, `*` and `#` of `to` |
+| `telephone` | `tel:` with digits, `+`, `*`, `#` (as `%23`) and `,` (a pause) of `to` · an extension (`ext. 12`, `x12`, `;ext=12`) as `,12` |
 | `message` | `sms:` with each `to` reduced to digits, `+`, `-` and `.`, joined by `,` · `body` after `&body=` on iOS 8+, `;body=` below iOS 8, `?body=` elsewhere |
 | `mail` | `mailto:` with `to`, `cc`, `bcc`, `subject` and `body` encoded by RFC 6068 · `body` line breaks as CRLF |
 
@@ -362,6 +372,7 @@ await LaunchKit.map({ directions: { destination: 'Seoul Station', origin: [37.56
 - The fallback is the `fallback` option (URL or function), else a Google Maps URL.
 - With several of `directions`, `coordinate` and `query`, `directions` wins, then `coordinate`.
 - `label` names the pin of a `coordinate` on iOS, macOS and Windows. Android leaves it out.
+- `zoom` applies to the OS's map URL. The Google Maps URL has no zoom.
 - On Android a route opens the fallback alone.
 - On Windows `bingmaps:` usually fails and the fallback opens.
 - `onAttempt` works as in `app()`.
@@ -385,12 +396,17 @@ const tree = await LaunchKit.filepicker({ directory: true })
 | `startIn` | Starting folder: `'desktop'`, `'documents'`, `'downloads'`, `'music'`, `'pictures'`, `'videos'` |
 
 - Uses `showOpenFilePicker` / `showDirectoryPicker`, else a hidden `<input type="file">` (`webkitdirectory` for a folder). `id` and `startIn` apply to the former only.
+- The input is also used in a cross-origin frame, and for files where `accept` holds a value `showOpenFilePicker` refuses, such as an extension longer than 16 characters with its dot or a MIME type with parameters.
 - `showDirectoryPicker` does not filter by `accept`.
 - A folder's files carry `webkitRelativePath` as `<folder>/<path>`.
 - A cancel resolves `[]`. On engines without the input's `cancel` event:
   - the page regaining focus with no file chosen counts as a cancel after 1 s;
   - a click on the page counts as a cancel;
   - a new `filepicker()` call cancels the pending one.
+- Without that event, these cancels are seen only at the next click on the page:
+  - a folder, which can arrive long after the focus is back;
+  - in Safari on macOS, an `accept` that names an image type, such as `image/jpeg`: Safari converts HEIC photos before handing them over. `image/*` is not affected;
+  - on iOS, a menu or a Files sheet that is closed: the page's focus does not change.
 
 ## System settings
 
@@ -402,19 +418,20 @@ if (LaunchKit.utils.canOpenSetting) {
 
 | `SettingType` | Android `android.settings.` | Windows `ms-settings:` | macOS 13+ `x-apple.systempreferences:` | macOS 10.10–12 `x-apple.systempreferences:` |
 | --- | --- | --- | --- | --- |
-| `General` (default) | `SETTINGS` | `system` | `com.apple.General-Settings.extension` | (nothing after the colon) |
+| `General` (default) | `SETTINGS` | `system` | `com.apple.systempreferences.GeneralSettings` | (nothing after the colon) |
 | `Network` | `WIFI_SETTINGS` | `network` | `com.apple.Network-Settings.extension` | `com.apple.preference.network` |
 | `Display` | `DISPLAY_SETTINGS` | `display` | `com.apple.Displays-Settings.extension` | `com.apple.preference.displays` |
 | `Appearance` | `DISPLAY_SETTINGS` | `colors` | `com.apple.Appearance-Settings.extension` | `com.apple.preference.general` (10.14+) · nothing after the colon (below 10.14) |
 | `Accessibility` | `ACCESSIBILITY_SETTINGS` | `easeofaccess` | `com.apple.Accessibility-Settings.extension` | `com.apple.preference.universalaccess` |
-| `Battery` | `BATTERY_SAVER_SETTINGS` | `batterysaver` | `com.apple.Battery-Settings.extension` | `com.apple.preference.energysaver` |
+| `Battery` | `BATTERY_SAVER_SETTINGS` | `batterysaver` | `com.apple.Battery-Settings.extension` | `com.apple.preference.battery` (10.15+) · `com.apple.preference.energysaver` (below 10.15) |
 | `Datetime` | `DATE_SETTINGS` | `dateandtime` | `com.apple.Date-Time-Settings.extension` | `com.apple.preference.datetime` |
 | `Language` | `LOCALE_SETTINGS` | `regionlanguage` | `com.apple.Localization-Settings.extension` | `com.apple.Localization` |
 | `Accounts` | `SYNC_SETTINGS` | `emailandaccounts` | `com.apple.Internet-Accounts-Settings.extension` | `com.apple.preferences.internetaccounts` |
 | `Storage` | `INTERNAL_STORAGE_SETTINGS` | `storagesense` | `com.apple.settings.Storage` | (nothing after the colon) |
 
 - Android tries the pane, then the general settings. Below the API level a pane needs (Accessibility: Android 2.0, Battery: 5.1, Accounts and Storage: 1.5), it opens the general settings.
-- Each URL waits 750 ms. `setting()` rejects with an `Error` where `canOpenSetting` is `false` and when no URL opens.
+- Each URL waits 750 ms. `setting()` rejects with an `Error` where `canOpenSetting` is `false`, for a value outside `SettingType` and when no URL opens.
+- Safari and Firefox report every macOS from 10.15 as 10.15. They get the last column.
 
 ## Escaping in-app browsers
 
@@ -434,7 +451,7 @@ await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
 | `kakaotalk` | KakaoTalk (Android, iOS) | `kakaotalk://web/openExternal?url=<URL>` | `true` |
 | `line` | LINE (Android, iOS) | the URL with `openExternalBrowser=1` | `false` |
 | `intent` | Other Android WebViews where `canOpenIntent` is `true` | `intent://` for Chrome (`package=com.android.chrome`) | `true` |
-| `x-safari` | Other iOS WebViews on iOS 15 and 17+, not in Facebook and Instagram | `x-safari-<URL>` | `true` |
+| `x-safari` | Other iOS WebViews on iOS 15 and 17+, not in Facebook, Instagram and Threads | `x-safari-<URL>` | `true` |
 
 - `verified: false` means the escape was issued and its result could not be seen. LINE's route loads the URL in the same page. Leaving and staying cannot be told apart.
 - `x-safari-` is an undocumented scheme. It always opens Safari, whatever the default browser. iOS 16 ignores it.
@@ -450,9 +467,9 @@ await LaunchKit.escapeWebview({ cooldown: 5000 })  // ms, default 3000, 0 turns 
 `escape-cooldown` is raised only when all of these hold:
 
 - the same tab escaped to the same URL less than `cooldown` ms ago;
-- `navigator.userActivation.isActive` is `false`.
+- `navigator.userActivation.isActive` is `false`, or the engine has no `navigator.userActivation` and the route is `line`.
 
-A user pressing the button again passes. An engine without `navigator.userActivation` never refuses.
+A user pressing the button again passes. An engine without `navigator.userActivation` refuses on the `line` route only, a second press within `cooldown` included.
 
 ## Testing from the console
 
@@ -473,6 +490,7 @@ It pauses in every method, once per attempt judged by app-switch detection. An h
 - Call the methods from a click or tap handler (a user gesture). Outside one, `app()` still tries every candidate.
 - A resolved route means the page was judged to have left. It does not guarantee the app opened.
 - A universal link to the current page's own domain opens in the browser, not in the app.
+- In Android's "Desktop site", loading the kit starts a `SharedWorker` from a `blob:` URL. A page with a CSP needs `worker-src blob:`; without it the browser logs a violation and every method still works.
 
 ## Browser support
 
@@ -496,10 +514,10 @@ Runs down to **IE 9**. Every method returns a `Promise`. IE 9–11 need a `Promi
 | `Promise` | Chrome 32+, Edge 12+, Firefox 29+, Safari 8+ · no IE | Needs a polyfill |
 | `fetch` | Chrome 42+, Edge 14+, Firefox 39+, Safari 10.1+ · no IE | `utils.getTrackId` / `getProductId` use `XMLHttpRequest` |
 | Cross-origin `XMLHttpRequest` | IE 10+, Chrome 4+, Firefox 3.5+, Safari 4+ | `utils.getTrackId` / `getProductId` use `XDomainRequest`, from https pages only · `app()` looks up no id: pass `trackId` / `productId` or call `utils.*` first |
-| `navigator.userActivation` | Chrome 72+, Firefox 120+, Safari 16.4+ | `userActivation` is `'unknown'` · the escape cooldown never refuses |
+| `navigator.userActivation` | Chrome 72+, Firefox 120+, Safari 16.4+ | `userActivation` is `'unknown'` · the escape cooldown refuses on the `line` route only |
 | `navigator.getInstalledRelatedApps` | Chrome for Android 84+ | `detectInstalled` does not ask |
 | `showOpenFilePicker` / `showDirectoryPicker` | Chrome and Edge 86+, Chrome for Android 132+ · no Firefox, Safari | Hidden `<input type="file">` |
-| The input's `cancel` event | Chrome 113+, Firefox 91+, Safari 16.4+ | A cancel resolves 1 s after the page regains focus |
+| The input's `cancel` event | Chrome 113+, Firefox 91+, Safari 16.4+ | A cancel resolves 1 s after the page regains focus, or at the next click on the page |
 | `Intl.Locale` | Chrome 74+, Firefox 75+, Safari 14+ · no IE | The likely region comes from web-locale-kit's built-in table |
 
 Versions are from MDN's browser-compat-data.

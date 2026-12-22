@@ -147,7 +147,8 @@ export declare interface AppInfo {
      * Tried after the app candidates and before the store. An http(s) URL
      * replaces the page and ends the sequence: the store candidates after it
      * never run. A function is called; returning resolves `'fallback'`,
-     * throwing moves on to the store.
+     * throwing moves on to the store. A promise it returns is waited for, and
+     * a rejection counts as a throw.
      */
     fallback?: URLCandidateOrFallback;
     timeout?: number;
@@ -157,7 +158,7 @@ export declare interface AppInfo {
     country?: string;
     /**
      * Extra query parameters for every store URL this OS resolves: the native
-     * store scheme, the web store page, and the store fallback an `intent://`
+     * store scheme, the web store page, and the Play page a built `intent://`
      * carries in `S.browser_fallback_url`. Never touches the intent's
      * `package=` clause. Keys and values are URL-encoded here.
      *
@@ -168,6 +169,11 @@ export declare interface AppInfo {
 
 export declare interface AndroidAppInfo extends AppInfo {
     intent?: URLCandidate;
+    /**
+     * Android browsers open Google Play for a missing app whenever an intent names its
+     * package. The `intent://` built from `scheme` therefore names it only with an
+     * http(s) `fallback`, or without a `fallback` where a store is allowed.
+     */
     packageName?: string;
     allowIntent?: boolean;
     assumeAllowedInApp?: boolean;
@@ -461,7 +467,8 @@ export interface LaunchKitInstance {
      *
      * @remarks
      * Per RFC 3966, `+` is preserved and visual separators (spaces, dashes, dots,
-     * parens) are stripped before dialing.
+     * parens) are stripped before dialing. An extension (`ext. 12`, `x12`, `;ext=12`,
+     * `내선 12`) is dialed after a pause, written `,12`.
      */
     telephone(options?: TelephoneOptions): Promise<void>;
 
@@ -506,6 +513,7 @@ export interface LaunchKitInstance {
      * app was discontinued, so `bingmaps:` usually fails and the web fallback takes over.
      * `label` renders a named pin on iOS/macOS/Windows; it is ignored on Android,
      * where non-Google `geo:` handlers misread the labelled form as a search query.
+     * `zoom` reaches the native apps only: a Google Maps search URL takes none.
      *
      * @example
      * ```ts
@@ -529,7 +537,8 @@ export interface LaunchKitInstance {
      *
      * @remarks
      * Uses the File System Access API (`showOpenFilePicker` / `showDirectoryPicker`)
-     * where available, falling back to a hidden `<input type="file">`. Directory
+     * where available, falling back to a hidden `<input type="file">`, also in a
+     * cross-origin frame and for an `accept` entry the API refuses. Directory
      * selection is recursive and populates each file's `webkitRelativePath`.
      */
     filepicker(options?: FilepickerOptions): Promise<File[]>;
@@ -539,7 +548,8 @@ export interface LaunchKitInstance {
      *
      * @param type - The settings pane to open; defaults to {@link SettingType.General}.
      * @returns Resolves when the page appears to background; rejects with an `Error` where
-     * {@link LaunchKitUtils.canOpenSetting} is `false` and when no settings URL opens.
+     * {@link LaunchKitUtils.canOpenSetting} is `false`, for a `type` that is no
+     * {@link SettingType}, and when no settings URL opens.
      *
      * @remarks
      * Not supported on iOS (settings schemes are private API), on Windows below 10 and on
@@ -560,8 +570,8 @@ export interface LaunchKitInstance {
      * Picks the route for the current environment: KakaoTalk's `kakaotalk://web/openExternal`
      * scheme and LINE's documented `openExternalBrowser=1` query parameter, both working on
      * Android and iOS; other webviews use a Chrome-pinned `intent://` URL on Android and the
-     * undocumented `x-safari-` scheme on iOS (15 and 17+, but not 16, and blocked inside
-     * Facebook / Instagram). Only http(s) URLs can be reopened. Rejects outside a webview and
+     * undocumented `x-safari-` scheme on iOS (15 and 17+, but not 16, and not inside
+     * Facebook / Instagram / Threads). Only http(s) URLs can be reopened. Rejects outside a webview and
      * where no route is available — gate on {@link LaunchKitUtils.canEscapeWebview} first.
      */
     escapeWebview(options?: EscapeWebviewOptions): Promise<EscapeWebviewResult>;
@@ -648,14 +658,14 @@ const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Record<Se
         display: 'x-apple.systempreferences:com.apple.preference.displays',
         appearance: 'x-apple.systempreferences:com.apple.preference.general',
         accessibility: 'x-apple.systempreferences:com.apple.preference.universalaccess',
-        battery: 'x-apple.systempreferences:com.apple.preference.energysaver',
+        battery: 'x-apple.systempreferences:com.apple.preference.battery',
         datetime: 'x-apple.systempreferences:com.apple.preference.datetime',
         language: 'x-apple.systempreferences:com.apple.Localization',
         accounts: 'x-apple.systempreferences:com.apple.preferences.internetaccounts',
         storage: 'x-apple.systempreferences:',
     },
     macos13: {
-        general: 'x-apple.systempreferences:com.apple.General-Settings.extension',
+        general: 'x-apple.systempreferences:com.apple.systempreferences.GeneralSettings',
         network: 'x-apple.systempreferences:com.apple.Network-Settings.extension',
         display: 'x-apple.systempreferences:com.apple.Displays-Settings.extension',
         appearance: 'x-apple.systempreferences:com.apple.Appearance-Settings.extension',
@@ -667,6 +677,9 @@ const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Record<Se
         storage: 'x-apple.systempreferences:com.apple.settings.Storage',
     }
 }
+
+// Energy Saver, before the Battery pane. Safari and Firefox report 10.15 on every later macOS, so 10.15 takes Battery.
+const MACOS_ENERGY_SAVER_URL: string = 'x-apple.systempreferences:com.apple.preference.energysaver';
 
 const ANDROID_DEFAULT_TIMEOUT: number = 1000;
 
@@ -814,9 +827,9 @@ function restoreFocus(): boolean {
 
     focus(topDocument.body);
 
-    if (hasFocus(topDocument)) return true;
-
     if (!hadBodyTabIndex) topDocument.body.removeAttribute('tabindex');
+
+    if (hasFocus(topDocument)) return true;
 
     let input: HTMLInputElement | undefined = undefined;
 
@@ -860,6 +873,11 @@ function stripURL<T>(value: T): (T extends URL ? string : T) {
     return isURL(value) ? value.toString() as T extends URL ? string : T : value as Exclude<T, URL>;
 }
 
+// `''` is a version the environment does not tell (an iPad app's web view): taken for a current one.
+function isOlder(version: string, than: string): boolean {
+    return version !== '' && PlatformKit.compareVersion(version, than) < 0;
+}
+
 function resolveFocusEventConfig(): FocusEventConfig {
     const top: WindowProxy = getTopmostWindow();
     const topDocument: Document = top.document;
@@ -877,7 +895,7 @@ function resolveFocusEventConfig(): FocusEventConfig {
             visibilitychange: {}
         };
     } else if (PlatformKit.os.name === 'ios') {
-        if (PlatformKit.compareVersion(PlatformKit.os.version, '8.0') >= 0) {
+        if (!isOlder(PlatformKit.os.version, '8.0')) {
             return {
                 focus: {},
                 blur: {},
@@ -940,7 +958,40 @@ function resolveEventBinding(config: EventConfig): EventBinding {
     };
 }
 
+const SCRIPT_URL_PATTERN: RegExp = /^(?:javascript|vbscript|data):/i;
+
+// A URL that runs script instead of opening something, here or in the browser an `intent:` hands it to.
+// URL parsers skip control characters and spaces before and inside the scheme, so they are dropped first.
+function isScriptURL(url: string): boolean {
+    const target: string = url.replace(/[\u0000-\u0020]+/g, '');
+
+    if (!/^intent:/i.test(target)) return SCRIPT_URL_PATTERN.test(target);
+
+    // Android opens the decoded `scheme=` + ':' + what follows `intent:`, or what follows alone without one.
+    // https://developer.android.com/reference/android/content/Intent#parseUri(java.lang.String,%20int)
+    const clauses: string[] = target.substring(target.lastIndexOf('#') + 1).split(';');
+    let hasScheme: boolean = false;
+
+    for (let i: number = 0; i < clauses.length; i++) {
+        if (clauses[i].indexOf('scheme=') !== 0) continue;
+        if (SCRIPT_URL_PATTERN.test(decodeASCII(clauses[i].substring(7)) + ':')) return true;
+
+        hasScheme = true;
+    }
+
+    return !hasScheme && SCRIPT_URL_PATTERN.test(target.substring(7));
+}
+
+// `decodeURIComponent` throws on a malformed sequence, where Android decodes the rest.
+function decodeASCII(value: string): string {
+    return value.replace(/%([0-7][\da-f])/gi, function (_: string, code: string): string {
+        return String.fromCharCode(parseInt(code, 16));
+    });
+}
+
 function openURL(tried: number, url: string, timeout: number, behaviour: OpenURLBehaviour = {}): Promise<void> {
+    if (isScriptURL(url)) return Promise.reject();
+
     const nudge: boolean = behaviour.nudge !== false;
     const unverified: boolean = behaviour.unverified === true;
     const anchor_: boolean = behaviour.anchor === true;
@@ -1164,11 +1215,16 @@ function writeEscapeMark(at: number, url: string): void {
  * shape of a page that escaped, landed back on itself, and is escaping again on
  * its own. A reader who presses something carries a transient activation and is
  * never in this branch.
+ *
+ * `reloads` marks a route that always loads this page again (LINE). There an engine
+ * that does not report activation is refused too: a loop is likelier than a reader.
  */
-function isEscapeLooping(url: string, cooldown: number): boolean {
+function isEscapeLooping(url: string, cooldown: number, reloads: boolean): boolean {
     if (cooldown <= 0) return false;
-    if (typeof NAVIGATOR === 'undefined' || typeof NAVIGATOR.userActivation === 'undefined') return false;
-    if (NAVIGATOR.userActivation.isActive) return false;
+    if (typeof NAVIGATOR === 'undefined') return false;
+    if (typeof NAVIGATOR.userActivation === 'undefined') {
+        if (!reloads) return false;
+    } else if (NAVIGATOR.userActivation.isActive) return false;
 
     const mark: {url: string; at: number} | null = readEscapeMark();
 
@@ -1250,12 +1306,18 @@ function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout
 
             if (typeof url !== 'string') {
                 try {
-                    url();
+                    const returned: any = url();
+
+                    if (typeof returned === 'undefined' || returned === null || typeof returned.then !== 'function') return resolve(by);
+
+                    return void returned.then(function (): void {
+                        resolve(by);
+                    }, function (): void {
+                        step(index + 1);
+                    });
                 } catch (_: unknown) {
                     return step(index + 1);
                 }
-
-                return resolve(by);
             }
 
             openURL(index, url, timeout, candidateBehaviour(by, url))
@@ -1413,7 +1475,15 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
             }
 
             // scheme / packageName / fallback ⭢ intent
-            if (allowIntent && typeof scheme !== 'undefined' && typeof intent === 'undefined') intent = createIntentURL(scheme, packageName, fallback, storeParams);
+            // Chrome and Firefox open Google Play for a missing `package=`, before a function fallback can run and
+            // with every store switched off: the package is named only where that, or an http(s) fallback, is the wish.
+            // The fallback is the https Play page: Chrome drops any other scheme and opens the Play app from this one, query included.
+            // https://source.chromium.org/chromium/chromium/src/+/main:components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+            if (allowIntent && typeof scheme !== 'undefined' && typeof intent === 'undefined') {
+                if (typeof fallback === 'string' && isWebURL(fallback)) intent = createIntentURL(scheme, packageName, fallback);
+                else if (typeof packageName !== 'undefined' && typeof fallback === 'undefined' && (allowAppStore || allowWebStore)) intent = createIntentURL(scheme, packageName, createWebStoreURL(packageName, os, language, country, storeParams));
+                else intent = createIntentURL(scheme);
+            }
 
             if (typeof timeout === 'undefined') timeout = ANDROID_DEFAULT_TIMEOUT;
 
@@ -1530,7 +1600,7 @@ function canOpenIntent(): boolean {
     // Bug:         `intent://` links cannot launch apps because Intent URI handling is not implemented yet.
     // Rationale:   The Firefox for Android 41.0 release notes list “Open Android applications from a webpage via Intent URIs” as a new feature, implying earlier versions did not support it.
     // Sources:     https://bugzilla.mozilla.org/show_bug.cgi?id=851693
-    if (browser === 'firefox' && PlatformKit.compareVersion(version, '41.0') < 0) return false;
+    if (browser === 'firefox' && isOlder(version, '41.0')) return false;
 
     // Browser:     Firefox
     // Version:     59.0 ≤ v < 68.11.0
@@ -1558,7 +1628,7 @@ function canOpenIntent(): boolean {
     // Bug:         Presto-based Opera for Android does not reliably support Chrome-style `intent://` links for launching installed apps.
     // Rationale:   Opera switched from Presto to Chromium around Opera 14; prior to this, its engine did not fully implement Chrome-specific Android Intent URI semantics.
     // Sources:     https://forums.opera.com/topic/11318
-    if (browser === 'opera' && PlatformKit.compareVersion(version, '14.0') < 0) return false;
+    if (browser === 'opera' && isOlder(version, '14.0')) return false;
 
     // Browser:     WeChat / QQ / Qzone / Baidu / Weibo (Android in-app browsers)
     // Bug:         `intent://` has no chance to launch in these webviews; the Weibo partner whitelist covers scheme / universal link only, not intent.
@@ -1575,7 +1645,7 @@ function canOpenIntent(): boolean {
 }
 
 function canOpenUniversal(assumeAllowedInApp: boolean = false): boolean {
-    if (PlatformKit.os.name !== 'ios' || PlatformKit.compareVersion(PlatformKit.os.version, '9.0') < 0) return false;
+    if (PlatformKit.os.name !== 'ios' || isOlder(PlatformKit.os.version, '9.0')) return false;
 
     // Partner-gated environments (Weibo): bypassable only by declared partnership; hard blocks below are never bypassed
     if (isPartnerAppOnly() && !assumeAllowedInApp) return false;
@@ -1650,8 +1720,8 @@ function canOpenXSafari(): boolean {
     // Bug:         `x-safari-https://` is an undocumented Safari scheme; iOS 16 ignores it and no evidence of support exists below 15, so the navigation would burn its timeout without any chance of escaping.
     // Rationale:   The scheme was macOS-only until Safari picked it up on iOS; a June 2024 field retest confirms it opens Safari on iOS 15 / 17 / 18 while reporting the iOS 16 gap explicitly, so both the known-broken and the untested ranges are excluded.
     // Sources:     https://christiantietze.de/posts/2023/05/safari-for-mac-url-scheme/
-    if (PlatformKit.compareVersion(version, '15.0') < 0) return false;
-    if (PlatformKit.compareVersion(version, '16.0') >= 0 && PlatformKit.compareVersion(version, '17.0') < 0) return false;
+    if (isOlder(version, '15.0')) return false;
+    if (PlatformKit.compareVersion(version, '16.0') >= 0 && isOlder(version, '17.0')) return false;
 
     // Browser:     Facebook / Instagram (iOS in-app browsers)
     // Version:
@@ -1660,7 +1730,7 @@ function canOpenXSafari(): boolean {
     // Sources:     https://github.com/shalanah/inapp-debugger/issues/16
     const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
 
-    if (inAppBrowser === 'facebook' || inAppBrowser === 'instagram') return false;
+    if (inAppBrowser === 'facebook' || inAppBrowser === 'instagram' || inAppBrowser === 'threads') return false;
 
     return canOpenScheme();
 }
@@ -1709,7 +1779,7 @@ function canOpenSetting(): boolean {
         || (os === 'android' && !canOpenIntent())
         || os === 'ios'
         || (os === 'windows' && !canOpenWindowsSetting(version))
-        || (os === 'macos' && PlatformKit.compareVersion(version, '10.10') < 0)
+        || (os === 'macos' && isOlder(version, '10.10'))
     );
 }
 
@@ -1719,7 +1789,7 @@ function parseIntentURL(intent: string): IntentInfo {
 
     if (split.length !== 2) return parsed;
 
-    const host: string = split[0].replace(/^intent:\/\//i, '');
+    const rest: string = split[0].replace(/^intent:/i, '');
     const parameterString: string = split[1].replace(/;?end\s*$/i, '');
     const parameters: string[] = parameterString.split(';');
     const extras: Record<string, string> = {};
@@ -1732,11 +1802,10 @@ function parseIntentURL(intent: string): IntentInfo {
     }
 
     if (typeof extras['scheme'] !== 'undefined') {
-        if (host.length > 0) parsed.scheme = extras['scheme'] + '://' + host;
-        else parsed.scheme = extras['scheme'] + '://';
+        parsed.scheme = decodeASCII(extras['scheme']) + ':' + (rest.length > 0 ? rest : '//');
     }
 
-    if (typeof extras['package'] !== 'undefined') parsed.packageName = extras['package'];
+    if (typeof extras['package'] !== 'undefined') parsed.packageName = decodeASCII(extras['package']);
 
     if (typeof extras['S.browser_fallback_url'] !== 'undefined') {
         let fallback: string = extras['S.browser_fallback_url'];
@@ -1752,25 +1821,17 @@ function parseIntentURL(intent: string): IntentInfo {
     return parsed;
 }
 
-function createIntentURL(scheme: string, packageName?: string, fallback?: string | (() => any) | null, storeParams?: Record<string, string>): string {
-    // Cut at the first `://` only: the rest may hold another URL (`?next=https://…`).
-    const index: number = scheme.indexOf('://');
+function createIntentURL(scheme: string, packageName?: string, fallback?: string): string {
+    // Android rebuilds the URL as `scheme` + ':' + what follows `intent:`, so only the scheme is cut off.
+    const index: number = scheme.indexOf(':');
     const prefix: string = index === -1 ? scheme : scheme.substring(0, index);
-    const suffix: string | undefined = index === -1 ? undefined : scheme.substring(index + 3);
 
-    let intent: string = 'intent://';
-
-    if (typeof suffix !== 'undefined') intent += suffix;
+    let intent: string = 'intent:' + (index === -1 ? '//' : scheme.substring(index + 1));
 
     intent += '#Intent;scheme=' + prefix + ';' + 'action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;';
 
     if (typeof packageName !== 'undefined') intent += 'package=' + packageName + ';';
-    // `null` asks for no fallback at all. Omitting the key leaves a failed
-    // intent where it stands, which is the only safe answer when the only URL
-    // to fall back to is the page issuing the intent.
-    if (fallback === null) return intent + 'end';
-    if (typeof fallback !== 'undefined' && typeof fallback === 'string') intent += 'S.browser_fallback_url=' + encodeURIComponent(fallback) + ';';
-    else if (typeof packageName !== 'undefined') intent += 'S.browser_fallback_url=' + encodeURIComponent(createAppStoreURL(packageName, 'android', storeParams)!) + ';';
+    if (typeof fallback === 'string') intent += 'S.browser_fallback_url=' + escapeURIComponentString(fallback) + ';';
 
     return intent + 'end';
 }
@@ -1846,6 +1907,15 @@ function appendURLParameter(url: string, parameter: string): string {
     return base + (base.indexOf('?') === -1 ? '?' : '&') + parameter + hash;
 }
 
+// The page LINE reloads carries the parameter: without it, both loads are the same URL.
+function stripLineParameter(url: string): string {
+    const index: number = url.indexOf('#');
+    const base: string = index === -1 ? url : url.substring(0, index);
+    const hash: string = index === -1 ? '' : url.substring(index);
+
+    return base.replace(/([?&])openExternalBrowser=1(?=&|$)/g, '$1').replace(/\?&+/, '?').replace(/&&+/g, '&').replace(/[?&]$/, '') + hash;
+}
+
 function createEscapeWebviewDoor(url: string): EscapeWebviewDoor | undefined {
     const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
 
@@ -1857,13 +1927,13 @@ function createEscapeWebviewDoor(url: string): EscapeWebviewDoor | undefined {
     // https://developers.line.biz/en/docs/line-login/using-line-url-scheme/#opening-url-in-external-browser
     // The page navigates to itself either way, so an app that ignores the hint
     // is indistinguishable from one that honours it: issued, never confirmed.
-    if (inAppBrowser === 'line') return {route: 'line', url: appendURLParameter(url, 'openExternalBrowser=1'), observable: false};
+    if (inAppBrowser === 'line') return {route: 'line', url: appendURLParameter(stripLineParameter(url), 'openExternalBrowser=1'), observable: false};
 
     // Chrome is pinned because a bare VIEW intent can resolve right back into the
     // hosting app. No `S.browser_fallback_url`: the only URL there is to fall back
     // to is this very page, and a webview that cannot open the intent would then
     // reload it and escape again, without end.
-    if (PlatformKit.os.name === 'android' && canOpenIntent()) return {route: 'intent', url: createIntentURL(url, 'com.android.chrome', null), observable: true};
+    if (PlatformKit.os.name === 'android' && canOpenIntent()) return {route: 'intent', url: createIntentURL(url, 'com.android.chrome'), observable: true};
 
     // `x-safari-` prefixes the whole http(s) URL and always opens Safari — see canOpenXSafari for the version gate
     if (PlatformKit.os.name === 'ios' && canOpenXSafari()) return {route: 'x-safari', url: 'x-safari-' + url, observable: true};
@@ -1871,11 +1941,26 @@ function createEscapeWebviewDoor(url: string): EscapeWebviewDoor | undefined {
     return undefined;
 }
 
+// `encodeURIComponent` throws on half a surrogate pair (a text cut inside an emoji): it becomes U+FFFD, as in `toWellFormed()`.
+function toWellFormed(value: string): string {
+    return value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, function (match: string): string {
+        return match.length === 2 ? match : '\uFFFD';
+    });
+}
+
 function escapeURIComponentString(value: string): string {
-    return encodeURIComponent(value)
+    return encodeURIComponent(toWellFormed(value))
         .replace(/[!'()*]/g, function (char: string): string {
             return '%' + char.charCodeAt(0).toString(16);
         });
+}
+
+// An extension (`ext. 12`, `x12`, `;ext=12`, `내선 12`) goes after a pause (`,`): dialers do not read RFC 3966's `;ext=`. `#` would start the URL's fragment.
+function formatPhoneNumber(value: string): string {
+    const extension: RegExpMatchArray | null = value.match(/^(.*?\d.*?)[\s;,(]*(?:ext(?:ension|n)?\.?|x|\uB0B4\uC120(?:\uBC88\uD638)?)\s*[=:.]?\s*(\d+)\D*$/i);
+    const number: string = extension === null ? value : extension[1];
+
+    return number.replace(/[^\d+*#,]/g, '').replace(/#/g, '%23') + (extension === null ? '' : ',' + extension[2]);
 }
 
 function sanitizeSMSRecipient(value: string): string {
@@ -1971,12 +2056,26 @@ function isUserActivationSticky(): boolean {
         && NAVIGATOR.userActivation.hasBeenActive;
 }
 
+// The File System Access API throws in a cross-origin frame, where `<input type="file">` works.
+function isCrossOriginFrame(): boolean {
+    return typeof GLOBAL.top !== 'undefined' && GLOBAL.top !== null && GLOBAL.top !== GLOBAL.window && getTopmostWindow() !== GLOBAL.top;
+}
+
+// The API's rule for a suffix; anything else makes it throw.
+function isPickerAccept(accepts: string[]): boolean {
+    for (let i: number = 0; i < accepts.length; i++) {
+        if (!/^(?:\.[a-z\d+.]{0,14}[a-z\d+]|[^\s\/;,]+\/[^\s\/;,]+)$/i.test(accepts[i])) return false;
+    }
+
+    return true;
+}
+
 function canShowDirectoryPicker(): boolean {
-    return typeof GLOBAL.showDirectoryPicker === 'function';
+    return typeof GLOBAL.showDirectoryPicker === 'function' && !isCrossOriginFrame();
 }
 
 function canShowOpenFilePicker(): boolean {
-    return typeof GLOBAL.showOpenFilePicker === 'function';
+    return typeof GLOBAL.showOpenFilePicker === 'function' && !isCrossOriginFrame();
 }
 
 function isFileSystemFileHandle(handle: FileSystemHandle): handle is FileSystemFileHandle {
@@ -2014,6 +2113,27 @@ function setWebkitRelativePath(file: File, path: string = file.webkitRelativePat
     );
 
     return file;
+}
+
+// `oncancel` alone says nothing: `<dialog>` brought it (Chrome 37, Safari 15.4) long before file inputs fired it
+// (Chrome 113, Firefox 91, Safari 16.4). Safari 16.4 also brought `navigator.userActivation`.
+function hasInputCancelEvent(): boolean {
+    const engine: string = PlatformKit.engine.name;
+
+    if (engine === 'blink') return !isOlder(PlatformKit.engine.version, '113');
+    if (engine === 'gecko') return !isOlder(PlatformKit.engine.version, '91');
+    if (engine === 'webKit') return typeof NAVIGATOR !== 'undefined' && typeof NAVIGATOR.userActivation !== 'undefined';
+
+    return false;
+}
+
+// These files reach the input well after the page has its focus back, so a focus without files is not a cancel:
+// a folder is still read and, in Chrome and Firefox, confirmed by the user; and Safari on macOS converts an
+// HEIC photo first when `accept` names an image type (`image/*` names none).
+function canArriveLate(input: HTMLInputElement): boolean {
+    if (input.webkitdirectory) return true;
+
+    return PlatformKit.engine.name === 'webKit' && PlatformKit.os.name === 'macos' && /image\/[^*]|\.(?:jp|png|gif|tif|bmp|ico|hei)/i.test(input.accept);
 }
 
 function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandle> | Promise<FileSystemFileHandle[]>): Promise<File[]> {
@@ -2083,14 +2203,17 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
 
         if (CLEANUP_INPUT_ELEMENT !== null) CLEANUP_INPUT_ELEMENT();
 
-        if (typeof module.oncancel !== 'undefined') {
-            module.oncancel = function (): void {
-                done(false);
-            };
-        } else {
+        module.oncancel = function (): void {
+            done(false);
+        };
+
+        if (!hasInputCancelEvent()) {
             module.onclick = function (): void {
-                if (focusBinding.configured) EventKit.add(focusBinding.target, focusBinding.type, onfocus);
-                if (visibilityBinding.configured) EventKit.add(visibilityBinding.target, visibilityBinding.type, onvisibilitychange);
+                if (!canArriveLate(module)) {
+                    if (focusBinding.configured) EventKit.add(focusBinding.target, focusBinding.type, onfocus);
+                    if (visibilityBinding.configured) EventKit.add(visibilityBinding.target, visibilityBinding.type, onvisibilitychange);
+                }
+
                 setTimeout(function (): void {
                     EventKit.add(topDocument, 'click', onclick);
                 }, 100);
@@ -2295,7 +2418,7 @@ const LaunchKit: LaunchKitInstance = {
 
         // RFC 3966: '+' is a delimiter and MUST NOT be percent-encoded; visual separators (- . space parens) are stripped before dialing
         // https://datatracker.ietf.org/doc/html/rfc3966#section-3
-        if (typeof options.to !== 'undefined') url += options.to.replace(/[^\d+*#]/g, '');
+        if (typeof options.to !== 'undefined') url += formatPhoneNumber(options.to);
 
         return openIntent(url, 'Failed to open the dialer.');
     },
@@ -2312,7 +2435,7 @@ const LaunchKit: LaunchKitInstance = {
             // iOS < 7 needs ';body=', iOS 7 cannot prefill body at all, iOS 8+ needs '&body=', everything else follows RFC 5724 '?body='
             // https://weblog.west-wind.com/posts/2013/Oct/09/Prefilling-an-SMS-on-Mobile-Devices-with-the-sms-Uri-Scheme
             if (PlatformKit.os.name !== 'ios') url += '?';
-            else if (PlatformKit.compareVersion(PlatformKit.os.version, '8.0') >= 0) url += '&';
+            else if (!isOlder(PlatformKit.os.version, '8.0')) url += '&';
             else url += ';';
 
             url += 'body=' + escapeURIComponentString(options.body);
@@ -2414,8 +2537,6 @@ const LaunchKit: LaunchKitInstance = {
             } else {
                 if (typeof options.coordinate !== 'undefined') params.push('query=' + options.coordinate[0] + ',' + options.coordinate[1]);
                 else if (typeof options.query !== 'undefined') params.push('query=' + escapeURIComponentString(options.query));
-                if (typeof options.zoom !== 'undefined') params.push('zoom=' + options.zoom);
-
                 candidates.push(['fallback', 'https://www.google.com/maps/search/?' + joining(params, undefined, '&')]);
             }
         }
@@ -2448,7 +2569,7 @@ const LaunchKit: LaunchKitInstance = {
                 module = input;
             }
         } else {
-            if (canShowOpenFilePicker()) {
+            if (canShowOpenFilePicker() && isPickerAccept(accepts)) {
                 const option: OpenFilePickerOptions = {};
 
                 if (typeof options.id !== 'undefined') option.id = options.id;
@@ -2497,16 +2618,17 @@ const LaunchKit: LaunchKitInstance = {
         const version: string = PlatformKit.os.version;
         const urls: string[] = [];
 
+        if (!Object.prototype.hasOwnProperty.call(SETTING_URL.android, type)) return Promise.reject(new Error('Unknown settings pane: "' + type + '". Use a SettingType value.'));
         if (!canOpenSetting()) return Promise.reject(new Error('Opening system settings is not supported on this platform. (userAgent: "' + PlatformKit.userAgent + '")'));
 
         switch (os) {
             case 'android':
                 // https://developer.android.com/reference/android/provider/Settings
                 if (
-                    (type === 'accessibility' && PlatformKit.compareVersion(version, '2.0') < 0)    // API 5
-                    || (type === 'battery' && PlatformKit.compareVersion(version, '5.1') < 0)       // API 22
-                    || (type === 'accounts' && PlatformKit.compareVersion(version, '1.5') < 0)      // API 3
-                    || (type === 'storage' && PlatformKit.compareVersion(version, '1.5') < 0)       // API 3
+                    (type === 'accessibility' && isOlder(version, '2.0'))    // API 5
+                    || (type === 'battery' && isOlder(version, '5.1'))       // API 22
+                    || (type === 'accounts' && isOlder(version, '1.5'))      // API 3
+                    || (type === 'storage' && isOlder(version, '1.5'))       // API 3
                     || type === 'general'
                 ) {
                     urls.push(SETTING_URL.android.general);
@@ -2521,8 +2643,9 @@ const LaunchKit: LaunchKitInstance = {
                 break;
             case 'macos':
                 // https://www.apple.com/uk/newsroom/2018/06/apple-introduces-macos-mojave/
-                if (type === 'appearance' && PlatformKit.compareVersion(version, '10.14') < 0) urls.push(SETTING_URL.macos.general);
-                else if (PlatformKit.compareVersion(version, '13.0') < 0) urls.push(SETTING_URL.macos[type]);
+                if (type === 'appearance' && isOlder(version, '10.14')) urls.push(SETTING_URL.macos.general);
+                else if (type === 'battery' && isOlder(version, '10.15')) urls.push(MACOS_ENERGY_SAVER_URL);
+                else if (isOlder(version, '13.0')) urls.push(SETTING_URL.macos[type]);
                 else urls.push(SETTING_URL.macos13[type]);
         }
 
@@ -2558,11 +2681,13 @@ const LaunchKit: LaunchKitInstance = {
         // would open it again. See isEscapeLooping for what is and is not refused.
         const cooldown: number = typeof options.cooldown === 'number' ? options.cooldown : DEFAULT_ESCAPE_COOLDOWN;
 
-        if (isEscapeLooping(url, cooldown)) {
+        const mark: string = door.route === 'line' ? stripLineParameter(url) : url;
+
+        if (isEscapeLooping(mark, cooldown, !door.observable)) {
             return Promise.reject(createLaunchError('escape-cooldown', 'Refusing to escape the webview again: this tab escaped to the same URL moments ago with no gesture since, so the reopened page landed back here. (route: "' + door.route + '")', []));
         }
 
-        writeEscapeMark(new Date().getTime(), url);
+        writeEscapeMark(new Date().getTime(), mark);
 
         const result: EscapeWebviewResult = {route: door.route, url: door.url, verified: door.observable};
 

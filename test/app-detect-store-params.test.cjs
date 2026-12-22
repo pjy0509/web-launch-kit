@@ -53,14 +53,14 @@ const base = {
 };
 
 (async () => {
-    // 1) storeParams reach market://, play.google.com and the intent's encoded fallback; package= stays clean.
+    // 1) storeParams reach market://, play.google.com and the Play page in the intent's fallback; package= stays clean.
     await run('storeParams attached', {manifest: false}, {...base}, (a, urls) => {
         const intent = urls.find((u) => u.indexOf('intent://') === 0) || '';
         const market = urls.find((u) => u.indexOf('market://') === 0) || '';
         const web = urls.find((u) => u.indexOf('https://play.google.com') === 0) || '';
         return intent.indexOf('package=com.spotify.music;') !== -1
             && intent.indexOf('referrer') !== -1 && intent.indexOf('package=com.spotify.music&') === -1
-            && decodeURIComponent(intent).indexOf('market://details?id=com.spotify.music&referrer=atlas%3Dab12cd34.sig') !== -1
+            && decodeURIComponent(intent).indexOf('S.browser_fallback_url=https://play.google.com/store/apps/details?id=com.spotify.music&referrer=atlas%3Dab12cd34.sig;') !== -1
             && market.indexOf('market://details?id=com.spotify.music&referrer=atlas%3Dab12cd34.sig') === 0
             && web.indexOf('referrer=atlas%3Dab12cd34.sig') !== -1
             && a.every((x) => x.detected === undefined);
