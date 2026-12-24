@@ -207,16 +207,11 @@ function report(name, ok, detail) {
             && message.indexOf('package=com.android.chrome;end"') !== -1, intent + ' | ' + message);
     }
 
-    // Samsung Internet 17.0.1.69 ≤ v < 17.0.7.34 gets no intent:// (edges of the range).
+    // Samsung Internet 17.0.x opens intent:// (its UA says `17.0` whatever the build).
     {
-        const results = [];
-        for (const version of ['17.0.1.68', '17.0.1.69', '17.0.7.33', '17.0.7.34']) {
-            const ua = 'Mozilla/5.0 (Linux; Android 12; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/' + version + ' Chrome/96.0.4664.104 Mobile Safari/537.36';
-            const {kit} = load(ua);
-            const seen = await attempts((onAttempt) => kit.app({android: {scheme: 'myapp://open', packageName: 'com.example.app', timeout: 30}, onAttempt}));
-            results.push(version + ':' + kit.utils.canOpenIntent + ':' + seen[0].by);
-        }
-        report('Samsung Internet intent range', JSON.stringify(results) === JSON.stringify(['17.0.1.68:true:intent', '17.0.1.69:false:scheme', '17.0.7.33:false:scheme', '17.0.7.34:true:intent']), results.join(' '));
+        const {kit} = load('Mozilla/5.0 (Linux; Android 12; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/17.0 Chrome/96.0.4664.104 Mobile Safari/537.36');
+        const seen = await attempts((onAttempt) => kit.app({android: {scheme: 'myapp://open', packageName: 'com.example.app', timeout: 30}, onAttempt}));
+        report('Samsung Internet 17 intent', kit.utils.canOpenIntent === true && seen[0].by === 'intent', kit.utils.canOpenIntent + ' ' + seen[0].by);
     }
 
     // telephone(), message() and mail() reject with a LaunchError, as app() does.

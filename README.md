@@ -175,8 +175,8 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
   | none | not allowed | none | none |
   | function, other URL | any | none | none |
 
-- When the app is missing, the browser opens `S.browser_fallback_url` itself during the first candidate, and the later candidates never run. With `package=` alone it opens Google Play.
-- Without `package=`, any app that handles the same scheme can open. Where other apps share the scheme, pass an http(s) `fallback`: only the app of `packageName` opens.
+- When the app is missing, the browser opens `S.browser_fallback_url` itself during the first candidate, and the later candidates never run. With `package=` alone it opens Google Play. A WebView does not open the fallback by itself, so the later candidates run there.
+- Without `package=`, any app that handles the same scheme can open. Where other apps share the scheme, pass an http(s) `fallback`: the intent then opens only the app of `packageName`. Where `intent://` does not work, and in a WebView, the bare `scheme` is still tried.
 - With `allowIntent: false` the candidates run in order: `scheme`, `fallback`, the store. A given `intent` is dropped too; the scheme, package and fallback parsed from it are still used.
 
 ### How a candidate is judged
@@ -224,7 +224,7 @@ flowchart TD
     anchor --> web
     assign --> web{"http(s) fallback or store page?"}
     web -->|yes| resolved
-    web -->|no| plain{"Cordova or universal link?"}
+    web -->|no| plain{"Cordova, universal link or Chromium on Android?"}
     plain -->|no| iframe["Hidden iframe with the URL, removed after 500 ms"]
     plain -->|yes| left
     iframe --> left{"Page hidden, blurred or pagehide within timeout?"}
@@ -291,7 +291,26 @@ await LaunchKit.app({
 - the page has a `<link rel="manifest">`;
 - a package name is given: `packageName`, or `package=` in `intent`.
 
-An answer later than 200 ms is ignored. The API reports the app only when the manifest's `related_applications` names it and the app's `assetlinks.json` names the page's origin.
+An answer later than 200 ms is ignored. The API reports the app only when the page and the app name each other:
+
+- the page: `related_applications` in the manifest names the app. Chrome reads the first three entries;
+- the app: `asset_statements` in its `AndroidManifest.xml` names the page's origin. The site's `assetlinks.json` is not read.
+
+```json
+{
+  "related_applications": [{ "platform": "play", "id": "com.example.myapp" }]
+}
+```
+
+```xml
+<!-- AndroidManifest.xml, inside <application> -->
+<meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
+
+<!-- res/values/strings.xml -->
+<string name="asset_statements" translatable="false">
+  [{ \"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": { \"namespace\": \"web\", \"site\": \"https://example.com\" } }]
+</string>
+```
 
 | Value | Behaviour |
 | --- | --- |
@@ -299,7 +318,11 @@ An answer later than 200 ms is ignored. The API reports the app only when the ma
 | `'strict'` | An empty answer counts as not installed. The scheme and intent are dropped and the next candidate (the fallback or the store) opens without waiting |
 | `'off'` | Never asks |
 
-- An installed app also answers empty when its `assetlinks.json` does not name the page's origin. Use `'strict'` only when it does.
+- An installed app also gets an empty answer in the cases below. `'strict'` opens the fallback or the store there too.
+  - incognito mode
+  - the app's `asset_statements` does not name the page's origin
+  - the manifest fails to load, or names the app after the third entry
+- Use `'strict'` only when the page and the app name each other.
 - Nothing is dropped where it would leave no candidate.
 
 ### onAttempt
@@ -371,10 +394,10 @@ await LaunchKit.map({ directions: { destination: 'Seoul Station', origin: [37.56
 
 - The fallback is the `fallback` option (URL or function), else a Google Maps URL.
 - With several of `directions`, `coordinate` and `query`, `directions` wins, then `coordinate`.
-- `label` names the pin of a `coordinate` on iOS, macOS and Windows. Android leaves it out.
+- `label` names the pin of a `coordinate` on iOS and macOS. Windows gets it as a search term. Android leaves it out.
 - `zoom` applies to the OS's map URL. The Google Maps URL has no zoom.
 - On Android a route opens the fallback alone.
-- On Windows `bingmaps:` usually fails and the fallback opens.
+- The Windows Maps app has been retired. Where it is missing, the fallback opens.
 - `onAttempt` works as in `app()`.
 
 ## File picker
@@ -429,9 +452,10 @@ if (LaunchKit.utils.canOpenSetting) {
 | `Accounts` | `SYNC_SETTINGS` | `emailandaccounts` | `com.apple.Internet-Accounts-Settings.extension` | `com.apple.preferences.internetaccounts` |
 | `Storage` | `INTERNAL_STORAGE_SETTINGS` | `storagesense` | `com.apple.settings.Storage` | (nothing after the colon) |
 
-- Android tries the pane, then the general settings. Below the API level a pane needs (Accessibility: Android 2.0, Battery: 5.1, Accounts and Storage: 1.5), it opens the general settings.
+- Android tries the pane, then the general settings. Below the API level a pane needs (Accessibility: Android 2.0, Battery: 5.1, Accounts and Storage: 1.5), it tries the general settings alone.
+- Stock Android opens settings from a browser only from the March 2023 build of Android 13. Before it, `setting()` rejects although `canOpenSetting` is `true`.
 - Each URL waits 750 ms. `setting()` rejects with an `Error` where `canOpenSetting` is `false`, for a value outside `SettingType` and when no URL opens.
-- Safari and Firefox report every macOS from 10.15 as 10.15. They get the last column.
+- Safari, Firefox and, on a plain http page, Chromium browsers report every macOS from 10.15 as 10.15. They get the last column.
 
 ## Escaping in-app browsers
 
@@ -451,12 +475,12 @@ await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
 | `kakaotalk` | KakaoTalk (Android, iOS) | `kakaotalk://web/openExternal?url=<URL>` | `true` |
 | `line` | LINE (Android, iOS) | the URL with `openExternalBrowser=1` | `false` |
 | `intent` | Other Android WebViews where `canOpenIntent` is `true` | `intent://` for Chrome (`package=com.android.chrome`) | `true` |
-| `x-safari` | Other iOS WebViews on iOS 15 and 17+, not in Facebook, Instagram and Threads | `x-safari-<URL>` | `true` |
+| `x-safari` | Other iOS WebViews on iOS 15 and 17+, not in Facebook, Instagram, Threads, WeChat and Weibo | `x-safari-<URL>` | `true` |
 
 - `verified: false` means the escape was issued and its result could not be seen. LINE's route loads the URL in the same page. Leaving and staying cannot be told apart.
-- `x-safari-` is an undocumented scheme. It always opens Safari, whatever the default browser. iOS 16 ignores it.
-- The `intent://` has no `S.browser_fallback_url`. Where it cannot open, the page stays and the promise rejects with `escape-failed`. On `escape-failed`, open the app in the current page.
-- Only http(s) URLs are reopened. Outside a WebView and where there is no route (Android in-app browsers that block `intent://`, iOS 16, desktop), the promise rejects. Show the button only when `utils.canEscapeWebview` is `true`.
+- `x-safari-` is an undocumented scheme. It always opens Safari, whatever the default browser. iOS 15 and 16 are reported to ignore it; the kit tries it on 15 and not on 16.
+- The `intent://` has no `S.browser_fallback_url`. Where it cannot open and the page stays, the promise rejects with `escape-failed`. On `escape-failed`, open the app in the current page.
+- Only http(s) URLs are reopened. Outside a WebView and where there is no route (Android in-app browsers that block `intent://`; iOS 16 and desktop, except in KakaoTalk and LINE), the promise rejects. Show the button only when `utils.canEscapeWebview` is `true`.
 
 A page reopened in the same tab can escape again as soon as it loads, without end. `cooldown` refuses the repeated escape.
 
@@ -473,7 +497,7 @@ A user pressing the button again passes. An engine without `navigator.userActiva
 
 ## Testing from the console
 
-A call from the DevTools console has no focus and no user activation. The attempt fails and app-switch detection does not work. With `debug` on, the kit pauses on `debugger` before the navigation. Pressing resume gives focus and user activation back, and the call behaves like a tap.
+A call from the DevTools console has no focus, so app-switch detection does not work. With `debug` on, the kit pauses on `debugger` before the navigation. Pressing resume gives the focus back. Chrome counts a console command as a user action by default; where a browser does not, the call has no user activation either.
 
 ```js
 LaunchKit.debug = true
@@ -490,7 +514,7 @@ It pauses in every method, once per attempt judged by app-switch detection. An h
 - Call the methods from a click or tap handler (a user gesture). Outside one, `app()` still tries every candidate.
 - A resolved route means the page was judged to have left. It does not guarantee the app opened.
 - A universal link to the current page's own domain opens in the browser, not in the app.
-- In Android's "Desktop site", loading the kit starts a `SharedWorker` from a `blob:` URL. A page with a CSP needs `worker-src blob:`; without it the browser logs a violation and every method still works.
+- In Android's "Desktop site" (Chrome 148+, Samsung Internet 31+, Firefox 33+), loading the kit starts a `SharedWorker` from a `blob:` URL. A page with a CSP needs `worker-src blob:`; without it the browser logs a violation and every method still works.
 
 ## Browser support
 
@@ -501,13 +525,14 @@ Runs down to **IE 9**. Every method returns a `Promise`. IE 9–11 need a `Promi
 | OS not detected, or Linux (ChromeOS, Tizen, webOS, …) | `app()` rejects `unsupported-os` · `map()` tries the fallback only · `setting()` rejects · `tel:`, `sms:`, `mailto:` still open |
 | iOS below 9 | No universal links |
 | iOS | No settings panes |
-| Android Firefox below 41, 59–68.10, 80–81, 96–106 · Opera below 14 · Samsung Internet from 17.0.1.69 to below 17.0.7.34 | No `intent://` |
+| Android Firefox below 41, 59–68, 80–81, 96–106 · Opera below 14 | No `intent://` |
 | Android WeChat, QQ, Qzone, Baidu | No `intent://`, scheme or `market://` |
-| Android Facebook, Instagram, TikTok, and user agents with `ultralite app_version/` | No `intent://` |
+| Android Facebook, Messenger, Instagram, TikTok, and user agents with `ultralite app_version/` | No `intent://` |
 | iOS WeChat | No scheme or `itms-apps://` · universal links from WeChat 7.0.5 |
 | iOS QQ, QQBrowser, UC Browser, Qzone | No universal links |
 | Weibo | No `intent://` · no scheme, universal link or native store without `assumeAllowedInApp: true` |
 | Windows below 10, macOS below 10.10 | No settings panes |
+| Stock Android before the March 2023 build of Android 13 | No settings panes, though `canOpenSetting` is `true` |
 
 | Feature | Available in | Without it |
 | --- | --- | --- |
@@ -515,7 +540,7 @@ Runs down to **IE 9**. Every method returns a `Promise`. IE 9–11 need a `Promi
 | `fetch` | Chrome 42+, Edge 14+, Firefox 39+, Safari 10.1+ · no IE | `utils.getTrackId` / `getProductId` use `XMLHttpRequest` |
 | Cross-origin `XMLHttpRequest` | IE 10+, Chrome 4+, Firefox 3.5+, Safari 4+ | `utils.getTrackId` / `getProductId` use `XDomainRequest`, from https pages only · `app()` looks up no id: pass `trackId` / `productId` or call `utils.*` first |
 | `navigator.userActivation` | Chrome 72+, Firefox 120+, Safari 16.4+ | `userActivation` is `'unknown'` · the escape cooldown refuses on the `line` route only |
-| `navigator.getInstalledRelatedApps` | Chrome for Android 84+ | `detectInstalled` does not ask |
+| `navigator.getInstalledRelatedApps` | Chrome for Android 80+ | `detectInstalled` does not ask |
 | `showOpenFilePicker` / `showDirectoryPicker` | Chrome and Edge 86+, Chrome for Android 132+ · no Firefox, Safari | Hidden `<input type="file">` |
 | The input's `cancel` event | Chrome 113+, Firefox 91+, Safari 16.4+ | A cancel resolves 1 s after the page regains focus, or at the next click on the page |
 | `Intl.Locale` | Chrome 74+, Firefox 75+, Safari 14+ · no IE | The likely region comes from web-locale-kit's built-in table |

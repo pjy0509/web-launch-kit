@@ -4,7 +4,7 @@ import EventKit from 'web-event-kit';
 import {createHiddenElement} from "./utils/create-hidden-element";
 import {getProductId, getProductIdAsync, getTrackId, getTrackIdAsync} from "./utils/get-id";
 import {getTopmostWindow} from "./utils/get-topmost-window";
-import {DocumentLike, getGlobal, GlobalLike} from "./utils/get-global";
+import {DocumentLike, getGlobal, GlobalLike, NavigatorLike, RelatedApplicationLike} from "./utils/get-global";
 import {resolveRegion} from "./utils/resolve-region";
 
 /* ----------------------------------------------------------------------------
@@ -69,8 +69,9 @@ export declare type LaunchErrorCode =
     | 'not-in-webview'
     | 'not-a-web-url'
     | 'no-escape-route'
-    // This tab escaped to the same URL moments ago and nothing was pressed
-    // since: the reopened page landed back here, and escaping again would loop.
+    // This tab escaped to the same URL moments ago and no gesture is active (on
+    // LINE's route also where the engine cannot tell): the reopened page landed
+    // back here, and escaping again would loop.
     | 'escape-cooldown'
     // The escape was issued and the page never left.
     | 'escape-failed';
@@ -85,12 +86,14 @@ export declare type EscapeWebviewRoute = 'kakaotalk' | 'line' | 'intent' | 'x-sa
  *
  * - `active`  — a gesture is live right now; every route is open.
  * - `sticky`  — the reader has interacted at some point, but the transient
- *               window has passed. This is also what a document arrived at by
- *               a link click reports before anyone touches it.
- * - `none`    — the engine reports neither. Top-level navigations still reach
- *               the OS; the anchor and iframe routes are refused.
- * - `unknown` — the engine does not report activation at all (older Safari,
- *               Firefox, IE). Nothing can be concluded, so nothing is refused.
+ *               window has passed. A page reached from another page of the same
+ *               origin may report it before anyone touches it (Chrome from 142).
+ * - `none`    — the engine reports neither. A launch is still tried, but the
+ *               browser may refuse it or ask first.
+ * - `unknown` — the engine does not report activation at all (Chrome below 72,
+ *               Edge below 79, Firefox below 120, Safari below 16.4, IE).
+ *               Nothing can be concluded, so nothing is refused but a LINE
+ *               escape repeated within the cooldown.
  */
 export declare type UserActivationState = 'active' | 'sticky' | 'none' | 'unknown';
 
@@ -170,9 +173,10 @@ export declare interface AppInfo {
 export declare interface AndroidAppInfo extends AppInfo {
     intent?: URLCandidate;
     /**
-     * Android browsers open Google Play for a missing app whenever an intent names its
-     * package. The `intent://` built from `scheme` therefore names it only with an
-     * http(s) `fallback`, or without a `fallback` where a store is allowed.
+     * Android browsers open Google Play for a missing app when an intent names its package;
+     * Chrome opens an http(s) fallback of the intent instead. The `intent://` built from
+     * `scheme` therefore names the package only with an http(s) `fallback`, or without a
+     * `fallback` where a store is allowed.
      */
     packageName?: string;
     allowIntent?: boolean;
@@ -205,18 +209,18 @@ export declare interface AppOpenOptions {
     /**
      * Whether to ask `navigator.getInstalledRelatedApps()` before the candidates
      * (Android; needs a `<link rel="manifest">` naming the app in
-     * `related_applications`, the app's assetlinks naming this origin, and a
-     * package name: `packageName`, or `package=` in `intent`). An answer later
-     * than 200 ms is ignored.
+     * `related_applications`, the `asset_statements` of the app's own manifest
+     * naming this origin, and a package name: `packageName`, or `package=` in
+     * `intent`). An answer later than 200 ms is ignored.
      *
      * - `'auto'` (default): only a positive answer is trusted — a confirmed
      *   install drops the store candidates. An empty answer changes nothing:
-     *   an app whose assetlinks does not name this origin reads as absent even
-     *   when installed.
+     *   an app whose `asset_statements` does not name this origin reads as
+     *   absent even when installed, and so does every app in incognito mode.
      * - `'strict'`: an empty answer is trusted as "not installed" — the
      *   scheme/intent candidates are dropped and the next candidate (the
-     *   fallback or the store) opens without the timeout wait. Only for pages
-     *   whose apps verifiably declare this origin in assetlinks.
+     *   fallback or the store) opens without the timeout wait, in incognito mode
+     *   too. Only for pages whose apps name this origin in `asset_statements`.
      * - `'off'`: never ask.
      *
      * Nothing is dropped where it would leave no candidate.
@@ -265,10 +269,11 @@ export declare interface MapOptions {
 export declare interface EscapeWebviewOptions {
     url?: URLCandidate;
     /**
-     * How long (ms) after an escape from this tab another one is refused.
-     * Every escape route can land back on the page that issued it — an
-     * `intent://` with no Chrome, a LINE hint the app ignores — and without a
-     * cooldown the reopened page escapes again, forever. `0` disables it.
+     * How long (ms) after an escape from this tab another one to the same URL is
+     * refused. The reopened page can be the one that issued the escape, as with a
+     * LINE hint the app ignores, and without a cooldown it escapes again, forever.
+     * A call made while a tap is active passes, except on the LINE route where
+     * the browser does not report user activation. `0` disables it.
      */
     cooldown?: number;
 }
@@ -281,10 +286,10 @@ interface LaunchKitUtils {
      * Whether Android `intent://` links can launch apps in the current browser.
      *
      * @remarks
-     * `false` outside Android; in Firefox below 41, 59–68.10, 80–81 and 96–106, in
-     * Opera below 14 and in Samsung Internet from 17.0.1.69 to below 17.0.7.34; and inside in-app browsers where an intent cannot launch: WeChat,
-     * QQ, Qzone, Baidu, Weibo, Facebook, Instagram, TikTok, and a user agent with
-     * `ultralite app_version/`.
+     * `false` outside Android; in Firefox below 41, 59–68, 80–81 and 96–106 and in
+     * Opera below 14; and inside in-app browsers where an intent is reported or taken not
+     * to launch: WeChat, QQ, Qzone, Baidu, Weibo, Facebook, Messenger, Instagram, TikTok
+     * and TikTok Lite.
      */
     get canOpenIntent(): boolean;
 
@@ -292,10 +297,11 @@ interface LaunchKitUtils {
      * Whether iOS universal links are available in the current environment.
      *
      * @remarks
-     * `false` outside iOS or below iOS 9, and inside in-app browsers known to block
-     * universal links: WeChat below 7.0.5, QQ, QQBrowser, UC Browser, and Qzone.
+     * `false` outside iOS or below iOS 9, and in apps and browsers where universal links
+     * are reported or taken to be blocked: WeChat below 7.0.5, QQ, Qzone, QQ Browser and
+     * UC Browser. Reports disagree for QQ, QQ Browser and UC Browser.
      * Weibo is partner-gated — this getter reports the non-partner default; whitelisted
-     * apps opt back in per call via `AppInfo.assumeAllowedInApp` instead.
+     * apps opt back in per call via `IOSAppInfo.assumeAllowedInApp` instead.
      */
     get canOpenUniversal(): boolean;
 
@@ -304,7 +310,9 @@ interface LaunchKitUtils {
      *
      * @remarks
      * `false` on iOS, on Android where {@link canOpenIntent} is `false`, on Windows
-     * below 10, on macOS below 10.10, and on an undetected OS.
+     * below 10, on macOS below 10.10, on Linux (ChromeOS, Tizen, webOS and KaiOS
+     * included), and on an undetected OS. Stock Android opens no settings screen from a
+     * browser before the 2023-03 build of 13, though this is `true` there.
      */
     get canOpenSetting(): boolean;
 
@@ -315,8 +323,9 @@ interface LaunchKitUtils {
      * `true` inside the KakaoTalk / LINE in-app browsers, which ship dedicated routes on
      * both Android and iOS. Other webviews depend on the OS route: Android needs a working
      * `intent://` (see {@link canOpenIntent}), iOS needs the undocumented `x-safari-` scheme
-     * (iOS 15 and 17+, but not 16, and blocked inside Facebook / Instagram). `false` outside
-     * a webview, and always on Windows / macOS.
+     * (tried on iOS 15 and 17+, reported not to work on 15; not on 16, and not inside
+     * Facebook / Instagram / Threads / WeChat / Weibo). `false` outside a webview, and on
+     * every other system but for a KakaoTalk or LINE user agent.
      */
     get canEscapeWebview(): boolean;
 
@@ -416,12 +425,12 @@ export interface LaunchKitInstance {
      * Defaults to `false`.
      *
      * @remarks
-     * Calling a launch method from the DevTools console leaves the page without focus and
-     * without user activation, so the attempt fails and app-switch detection cannot work.
-     * With this on, execution pauses before the navigation and pressing resume hands both
-     * back, so a console-driven test behaves like a real tap. It pauses in every method,
-     * once per such attempt; an http(s) fallback or web-store page and LINE's escape open
-     * without a pause.
+     * Calling a launch method from the DevTools console leaves the page without focus, so
+     * app-switch detection cannot work; where the console does not count as a user action
+     * (in Chrome it does by default) there is no user activation either. With this on,
+     * execution pauses before the navigation, and pressing resume hands the focus back. It
+     * pauses in every method but `filepicker()`, once per such attempt; an http(s) fallback
+     * or web-store page and LINE's escape open without a pause.
      *
      * @example
      * ```ts
@@ -455,6 +464,13 @@ export interface LaunchKitInstance {
      * `bundleId` / `packageFamilyName` with a blocking request, only when a store
      * candidate is allowed. IE 9 makes none: pass the id, or call `utils.getTrackId` /
      * `utils.getProductId` first.
+     *
+     * In an incognito tab of Chrome 44-116 on Android an `intent` that carries an http(s)
+     * fallback is the only candidate tried, but for a cross-origin iframe below 111. With the
+     * app installed, Chrome's own prompt ("Leave Incognito mode?" from 59) opens the app or
+     * that fallback, and the promise rejects with `all-failed` while it is open. With the app
+     * missing, Chrome opens the fallback itself; a Google Play fallback can open nothing there
+     * without the Play app, or after "Stay" up to Chrome 84.
      */
     app(options?: AppOpenOptions): Promise<AppOpenedBy>;
 
@@ -480,8 +496,10 @@ export interface LaunchKitInstance {
      * {@link LaunchError} `all-failed` when it does not within the OS timeout.
      *
      * @remarks
-     * Body prefill uses OS-specific delimiters (`?`/`&`/`;`); iOS 7 in particular cannot
-     * prefill the body at all. Recipients are sanitized to digits, `+`, `-`, and `.`.
+     * Body prefill uses OS-specific delimiters (`?`/`&`/`;`). On iOS 7 the body cannot be
+     * relied on: it is reported to be prefilled on iPad, but on iPhone mostly only for a
+     * number that already has a conversation. Recipients are sanitized to digits, `+`, `-`,
+     * and `.`.
      */
     message(options?: MessageOptions): Promise<void>;
 
@@ -509,10 +527,12 @@ export interface LaunchKitInstance {
      * Takes an intent rather than a URL and generates the per-OS form: `maps://` on
      * iOS/macOS, `geo:` on Android, `bingmaps:` on Windows, with a Google Maps web URL
      * as the shared fallback. Android's `geo:` scheme has no standard directions support,
-     * so on Android a route opens the Google Maps URL alone. On Windows the native Maps
-     * app was discontinued, so `bingmaps:` usually fails and the web fallback takes over.
-     * `label` renders a named pin on iOS/macOS/Windows; it is ignored on Android,
-     * where non-Google `geo:` handlers misread the labelled form as a search query.
+     * so on Android a route opens the fallback alone (`fallback`, else the Google Maps URL).
+     * On Windows the native Maps app was discontinued: where it is missing, the web fallback
+     * takes over.
+     * `label` names the pin of a `coordinate` on iOS/macOS and is sent as a search term
+     * (`q`) on Windows; it is ignored on Android, where not every `geo:` handler is
+     * known to read a label.
      * `zoom` reaches the native apps only: a Google Maps search URL takes none.
      *
      * @example
@@ -552,14 +572,18 @@ export interface LaunchKitInstance {
      * {@link SettingType}, and when no settings URL opens.
      *
      * @remarks
-     * Not supported on iOS (settings schemes are private API), on Windows below 10 and on
-     * macOS below 10.10. Some Android panes fall back to the general settings screen on
-     * older API levels; macOS 13+ uses the newer System Settings schema.
+     * Not supported on iOS (settings schemes are private API), on Linux or an undetected OS,
+     * on Android where {@link LaunchKitUtils.canOpenIntent} is `false`, on Windows below 10
+     * and on macOS below 10.10. Some Android panes fall back to the general settings screen
+     * on older API levels, and stock Android opens none from a browser before the 2023-03
+     * build of 13; macOS 13+ uses the newer System Settings schema, except where the
+     * browser reports every macOS from 10.15 as 10.15: Safari, Firefox, and Chromium on a
+     * plain http page.
      */
     setting(type?: SettingType): Promise<void>;
 
     /**
-     * Escapes an in-app browser (webview) by reopening a URL in the external default browser.
+     * Escapes an in-app browser (webview) by reopening a URL in an external browser.
      *
      * @param options - The `url` to reopen; defaults to the current page URL.
      * @returns The route used, the URL opened, and whether leaving was observed; rejects
@@ -570,9 +594,11 @@ export interface LaunchKitInstance {
      * Picks the route for the current environment: KakaoTalk's `kakaotalk://web/openExternal`
      * scheme and LINE's documented `openExternalBrowser=1` query parameter, both working on
      * Android and iOS; other webviews use a Chrome-pinned `intent://` URL on Android and the
-     * undocumented `x-safari-` scheme on iOS (15 and 17+, but not 16, and not inside
-     * Facebook / Instagram / Threads). Only http(s) URLs can be reopened. Rejects outside a webview and
-     * where no route is available — gate on {@link LaunchKitUtils.canEscapeWebview} first.
+     * undocumented `x-safari-` scheme on iOS (tried on 15 and 17+, reported not to work on
+     * 15; not on 16, and not inside Facebook / Instagram / Threads / WeChat / Weibo). Only
+     * http(s) URLs can be reopened.
+     * Rejects outside a webview and where no route is available — gate on
+     * {@link LaunchKitUtils.canEscapeWebview} first.
      */
     escapeWebview(options?: EscapeWebviewOptions): Promise<EscapeWebviewResult>;
 }
@@ -584,17 +610,17 @@ interface EventBinding {
 }
 
 /**
- * How a single candidate is fired. The three were once one `terminal` boolean,
- * which conflated "this is a page navigation" with "call it a success".
+ * How a single candidate is fired. The flags are apart because "this is a page
+ * navigation" does not mean "call it a success".
  */
 interface OpenURLBehaviour {
     // A page navigation needs no nudge iframe, and one would fetch the same URL twice.
     nudge?: boolean;
-    // Resolve as soon as the navigation is issued. True only where arriving *is*
-    // the outcome (a store or fallback page), never as a guess about an app.
+    // Resolve as soon as the navigation is issued. True where arriving *is* the
+    // outcome (a store or fallback page) and for LINE's escape, which cannot be
+    // observed; never as a guess about an app.
     unverified?: boolean;
-    // Universal links open the app from a link activation, not from a JS
-    // navigation, so this candidate goes through a real anchor click.
+    // Fire through an anchor click instead of `location.href`: see candidateBehaviour.
     anchor?: boolean;
 }
 
@@ -627,6 +653,7 @@ export enum SettingType {
  * Constants
  * ---------------------------------------------------------------------------- */
 
+// Which table goes with which version, and which of these URLs are not known to open their pane: see `setting()`.
 const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Record<SettingType, string>> = {
     android: {
         general: 'intent:#Intent;action=android.settings.SETTINGS;end',
@@ -662,6 +689,13 @@ const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Record<Se
         datetime: 'x-apple.systempreferences:com.apple.preference.datetime',
         language: 'x-apple.systempreferences:com.apple.Localization',
         accounts: 'x-apple.systempreferences:com.apple.preferences.internetaccounts',
+        // Browser:     All browsers on macOS
+        // Version:     macOS < 13.0
+        // Bug:         No pane for storage is known, so System Preferences is opened without a pane.
+        // Rationale:   A list of 2020 and one of macOS 12 have none for storage; the list of macOS 13 has `com.apple.settings.Storage`. Not run.
+        // Sources:     https://www.mbsplugins.de/archive/2020-04-05/MacOS_System_Preference_Links/monkeybreadsoftware_blog_xojo
+        //              https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Monterey.md
+        //              https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Ventura.md
         storage: 'x-apple.systempreferences:',
     },
     macos13: {
@@ -678,13 +712,31 @@ const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Record<Se
     }
 }
 
-// Energy Saver, before the Battery pane. Safari and Firefox report 10.15 on every later macOS, so 10.15 takes Battery.
+// The Battery pane of an older macOS: see `setting()`.
 const MACOS_ENERGY_SAVER_URL: string = 'x-apple.systempreferences:com.apple.preference.energysaver';
 
+// Browser:     All browsers on Android
+// Version:     All versions
+// Bug:         No event tells that an app is missing, so a page that has not left within this time moves on to the next candidate.
+// Rationale:   No measurement behind 1000; browser-deeplink waits as long. On a busy emulator WebView 149 had sent no `blur` after 1 s in at least 3 of 10 runs, and the next address was fired although the app was opening.
+// Sources:     https://github.com/hampusohlsson/browser-deeplink/blob/master/browser-deeplink.js#L40
 const ANDROID_DEFAULT_TIMEOUT: number = 1000;
 
+// Browser:     All browsers on iOS
+// Version:     All versions
+// Bug:         The page hears of the app switch late, so a shorter time would fire the next candidate while the app is opening.
+// Rationale:   No measurement behind 2000; callapp-lib waits as long. A write-up from 2013 saw `pagehide` come about a second into the switch, varying with the load.
+// Sources:     https://github.com/suanmei/callapp-lib/blob/1dcd4ca51e5e156d7a50da36e85a2bfb9a9e9d8d/src/index.ts#L22
+//              https://gist.github.com/trinonsense/da7fd287246381b179dd
 const IOS_DEFAULT_TIMEOUT: number = 2000;
 
+// Browser:     All browsers on Windows, macOS and every other system; `setting()` on every system
+// Version:     All versions
+// Bug:         No event tells that an app is missing, so a page that has not left within this time moves on to the next candidate. IE on Windows 8 and 10 can tell it (`msLaunchUri`; Edge ≤ 18 has it too, but is reported never to fail), and so can Firefox < 64 by an exception in a hidden iframe; the kit uses neither.
+// Rationale:   No measurement behind 750. Two public detectors for the desktop wait 1000 and 2000 ms.
+// Sources:     https://github.com/ismailhabib/custom-protocol-detection/blob/master/protocolcheck.js
+//              https://github.com/ismailhabib/custom-protocol-detection/blob/master/README.md
+//              https://github.com/vireshshah/custom-protocol-check/blob/master/README.md
 const WINDOWS_DEFAULT_TIMEOUT: number = 750;
 
 const MACOS_DEFAULT_TIMEOUT: number = 750;
@@ -693,7 +745,7 @@ const DEFAULT_TIMEOUT: number = 750;
 
 const GLOBAL: GlobalLike = getGlobal();
 
-const NAVIGATOR: Navigator | undefined = GLOBAL.navigator;
+const NAVIGATOR: NavigatorLike | undefined = GLOBAL.navigator;
 
 const isURL: (value: unknown) => value is URL = createTypeGuard<URL>('URL');
 
@@ -707,6 +759,11 @@ const isHTMLInputElement: (value: unknown) => value is HTMLInputElement = create
 
 const FUNCTION_FALLBACK_LABEL: string = '[function fallback]';
 
+// Browser:     Browsers whose file inputs fire no `cancel`: see hasInputCancelEvent
+// Version:     Chrome and Edge < 113, Firefox < 91, Safari < 16.4, IE (all)
+// Bug:         The page gets its focus back after a choice as well as after a cancel, so the input is read this much later.
+// Rationale:   No measurement behind 1000. Chrome 80 and Safari 15.6 fired `change` 0.2–0.3 s before the focus; Chromium 112 and Firefox 90 on Android settled a cancel this way.
+// Sources:     https://stackoverflow.com/a/34663616
 const CANCEL_DELAY: number = 1000;
 
 const ESCAPE_MARK_KEY: string = 'web-launch-kit:escaped-at';
@@ -723,6 +780,9 @@ let DEBUG: boolean = false;
 
 let APP_IN_FLIGHT: Promise<AppOpenedBy> | null = null;
 
+// Whether this is an incognito tab. Asked only where `isIncognitoPromptLost()` is `true`, and `false` until the browser answers.
+let INCOGNITO: boolean = false;
+
 /* ----------------------------------------------------------------------------
  * Functions
  * ---------------------------------------------------------------------------- */
@@ -733,10 +793,23 @@ function createTypeGuard<T>(tag: string): (value: unknown) => value is T {
     }
 }
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+    if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false;
+
+    const maybe: {then?: unknown} = value;
+
+    return typeof maybe.then === 'function';
+}
+
 function isHTMLInputElementLike(value: unknown): value is HTMLInputElement {
     if (isHTMLInputElement(value)) return true;
 
-    // IE <= 8 reports DOM elements as '[object Object]'; detect structurally via nodeType 1 + tagName instead
+    // Browser:     Internet Explorer
+    // Version:     v ≤ 8
+    // Bug:         `Object.prototype.toString` gives "[object Object]" for a DOM element, so the element is told by its `nodeType` and `tagName`.
+    // Rationale:   lodash 3 draws the same line at IE 9. Below the kit's own floor: IE 8 cannot parse the getters in the bundle.
+    // Sources:     https://raw.githubusercontent.com/lodash/lodash/3.0.0/lodash.src.js
+    //              https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/javascript/functions.json
     const maybe: HTMLInputElement = value as HTMLInputElement;
 
     return typeof maybe === 'object'
@@ -747,6 +820,7 @@ function isHTMLInputElementLike(value: unknown): value is HTMLInputElement {
 }
 
 function getDefaultTimeout(): number {
+    // See ANDROID_DEFAULT_TIMEOUT, IOS_DEFAULT_TIMEOUT and WINDOWS_DEFAULT_TIMEOUT.
     switch (PlatformKit.os.name) {
         case 'android':
             return ANDROID_DEFAULT_TIMEOUT;
@@ -766,6 +840,11 @@ function isDocumentHidden(): boolean {
     const topDocument: DocumentLike = top.document as DocumentLike;
 
     if (topDocument.visibilityState === 'hidden') return true;
+    // Browser:     Chrome, Opera, Samsung Internet and Android WebView (`webkit`); Firefox (`moz`)
+    // Version:     Chrome 13–32, Opera 15–19 (Android 14–19), Samsung Internet 1.x, WebView before Android 4.4.3; Firefox 10–17
+    // Bug:         The names of Page Visibility still have a prefix there.
+    // Rationale:   Versions by MDN, not run. It names no browser with `ms`: IE 10 came without a prefix. `hasFocus()` is for browsers without Page Visibility (IE 9, Chrome < 13, Firefox < 10, Safari < 7).
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/api/Document.json
     if (topDocument.webkitVisibilityState === 'hidden') return true;
     if (topDocument.mozVisibilityState === 'hidden') return true;
     if (topDocument.msVisibilityState === 'hidden') return true;
@@ -788,7 +867,13 @@ function dispatchClickEvent(element: HTMLElement, view: WindowProxy = GLOBAL as 
             view: view
         });
     } catch (_: unknown) {
-        // ES5 or Browsers in the ES5~ES6 transition period
+        // Browser:     Internet Explorer; Chrome, Firefox, Safari and Opera before the constructor
+        // Version:     IE (all), Chrome < 26, Firefox < 11, Safari < 7, Opera < 15 (Android < 14)
+        // Bug:         `new MouseEvent()` throws, as `MouseEvent` is no constructor there.
+        // Rationale:   First versions with the constructor by MDN; IE never had it. `createEvent`, used instead, is in IE from 9.
+        // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v8.1.14/api/MouseEvent.json
+        //              https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/api/MouseEvent.json
+        //              https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/api/Document.json
         fake = (GLOBAL.document as Document).createEvent('MouseEvents');
 
         fake.initMouseEvent('click', true, true, view, 0, 0, 0, 0, 0, false, false, false, false, 0, null);
@@ -798,6 +883,11 @@ function dispatchClickEvent(element: HTMLElement, view: WindowProxy = GLOBAL as 
 }
 
 function hasFocus(document: Document): boolean {
+    // Browser:     Opera on Presto
+    // Version:     Opera < 15, Opera for Android < 14
+    // Bug:         There is no `document.hasFocus`, so the page is taken to be without focus and is given it again.
+    // Rationale:   First versions by MDN 5.0.0, not run; every other browser the kit supports has it there. MDN 8.1.14 names Chrome 34 instead of 1.
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/api/Document.json
     if (typeof document.hasFocus === 'function') return document.hasFocus();
     return false;
 }
@@ -873,8 +963,12 @@ function stripURL<T>(value: T): (T extends URL ? string : T) {
     return isURL(value) ? value.toString() as T extends URL ? string : T : value as Exclude<T, URL>;
 }
 
-// `''` is a version the environment does not tell (an iPad app's web view): taken for a current one.
 function isOlder(version: string, than: string): boolean {
+    // Browser:     Every browser that does not tell the version asked for, such as that of its system: an iPad app's web view, "Desktop site" on Android
+    // Version:     Unknown (`''`)
+    // Bug:         The user agent does not name that version, so there is nothing to compare.
+    // Rationale:   The kit's own choice, not run on a device: an unknown version is taken for a current one. So `x-safari-` is tried on iPadOS 16 too, which does not know it.
+    // Sources:     web-platform-kit 0.0.8, JSDoc of `os`
     return version !== '' && PlatformKit.compareVersion(version, than) < 0;
 }
 
@@ -882,6 +976,11 @@ function resolveFocusEventConfig(): FocusEventConfig {
     const top: WindowProxy = getTopmostWindow();
     const topDocument: Document = top.document;
 
+    // Browser:     Cordova apps; no system is read
+    // Version:     All versions
+    // Bug:         The app going to the background and coming back is announced by `pause` and `resume` on the document.
+    // Rationale:   Cordova documents both events for Android and iOS only. It does not say whether `blur` and `focus` would do as well.
+    // Sources:     https://cordova.apache.org/docs/en/latest/cordova/events/events.html
     if (typeof GLOBAL.cordova !== 'undefined') {
         return {
             focus: {
@@ -895,6 +994,18 @@ function resolveFocusEventConfig(): FocusEventConfig {
             visibilitychange: {}
         };
     } else if (PlatformKit.os.name === 'ios') {
+        // Browser:     All browsers on iOS
+        // Version:     iOS ≥ 8.0
+        // Bug:         `pagehide` is reported not to come on an app switch any more, and `blur` also comes when Safari only shows a dialog.
+        // Rationale:   From WebKit 600.1.4 (iOS 8.0) a page in Safari counts as hidden while Safari is in the background. The API itself is older: iOS 7. In a web view on iOS 8.0, and in Chrome in 2014-12 (iOS version not named), the event is reported not to come on the home button; not run.
+        // Sources:     https://bugs.webkit.org/show_bug.cgi?id=133099
+        //              https://github.com/WebKit/WebKit/blob/safari-600.1.4-branch/Source/WebKit2/UIProcess/ios/PageClientImplIOS.mm#L178-L181
+        //              https://raw.githubusercontent.com/mdn/browser-compat-data/v8.1.14/browsers/safari_ios.json
+        //              https://raw.githubusercontent.com/Fyrd/caniuse/main/features-json/pagevisibility.json
+        //              https://stackoverflow.com/a/25047854
+        //              https://stackoverflow.com/q/28343965
+        //              https://stackoverflow.com/q/27397805
+        //              https://gist.github.com/diachedelic/0d60233dab3dcae3215da8a4dfdcd434
         if (!isOlder(PlatformKit.os.version, '8.0')) {
             return {
                 focus: {},
@@ -905,6 +1016,13 @@ function resolveFocusEventConfig(): FocusEventConfig {
                 }
             };
         } else {
+            // Browser:     All browsers on iOS
+            // Version:     iOS < 8.0
+            // Bug:         There is no Page Visibility up to iOS 6.1; `pagehide` comes when Safari is left for an app, and `pageshow` on the return.
+            // Rationale:   Reported on iOS 5 and 6. Whether iOS 7, which has the API, fires `visibilitychange` on an app switch has no source, and it was not run.
+            // Sources:     https://stackoverflow.com/q/11795864
+            //              https://gist.github.com/trinonsense/da7fd287246381b179dd
+            //              https://raw.githubusercontent.com/Fyrd/caniuse/main/features-json/pagevisibility.json
             return {
                 focus: {
                     target: top,
@@ -933,6 +1051,12 @@ function resolveFocusEventConfig(): FocusEventConfig {
             }
         };
     } else {
+        // Browser:     Internet Explorer
+        // Version:     v ≤ 8
+        // Bug:         There is no `addEventListener`, only `attachEvent`.
+        // Rationale:   MDN has `addEventListener` from IE 9. No source says that `document` hears `focus` and `blur` there in place of `window`. Below the kit's own floor: IE 8 cannot parse the getters in the bundle.
+        // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v8.1.14/api/EventTarget.json
+        //              https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/javascript/functions.json
         return {
             focus: {
                 target: topDocument,
@@ -961,13 +1085,13 @@ function resolveEventBinding(config: EventConfig): EventBinding {
 const SCRIPT_URL_PATTERN: RegExp = /^(?:javascript|vbscript|data):/i;
 
 // A URL that runs script instead of opening something, here or in the browser an `intent:` hands it to.
-// URL parsers skip control characters and spaces before and inside the scheme, so they are dropped first.
+// URL parsers skip control characters and spaces before the scheme, and tabs and line breaks inside it. Here all of them are dropped first, wherever they stand.
 function isScriptURL(url: string): boolean {
     const target: string = url.replace(/[\u0000-\u0020]+/g, '');
 
     if (!/^intent:/i.test(target)) return SCRIPT_URL_PATTERN.test(target);
 
-    // Android opens the decoded `scheme=` + ':' + what follows `intent:`, or what follows alone without one.
+    // Android opens the decoded `scheme=` + ':' + what follows `intent:`. Without a `scheme=` it opens what follows `intent:` alone.
     // https://developer.android.com/reference/android/content/Intent#parseUri(java.lang.String,%20int)
     const clauses: string[] = target.substring(target.lastIndexOf('#') + 1).split(';');
     let hasScheme: boolean = false;
@@ -989,10 +1113,22 @@ function decodeASCII(value: string): string {
     });
 }
 
+function isNudgeHarmful(): boolean {
+    // Browser:     All Blink browsers and WebViews on Android
+    // Version:     Chrome ≥ 28, WebView ≥ 30 (Android 4.4)
+    // Bug:         The same URL fired again in an iframe opens the app twice from a WebView, and closes the "Leave Incognito mode?" prompt from Chrome 111.
+    // Rationale:   The engine is read, not a number: these are the first versions on Blink, which opens the app from the navigation alone. Run on WebView 53, 66, 91 and 149, Chromium 117 and Chrome 133, not at the lower end. WebKit keeps the iframe: the Android browser and Chrome to 18 open an app from one, Chrome 25–27 do not.
+    // Sources:     https://web.archive.org/web/20150203031713/https://developer.chrome.com/multidevice/android/intents
+    //              https://raw.githubusercontent.com/mdn/browser-compat-data/main/browsers/chrome_android.json
+    //              https://developer.android.com/about/versions/kitkat
+    //              https://chromium.googlesource.com/chromium/src/+/7bcc68456cea
+    return PlatformKit.os.name === 'android' && PlatformKit.engine.name === 'blink';
+}
+
 function openURL(tried: number, url: string, timeout: number, behaviour: OpenURLBehaviour = {}): Promise<void> {
     if (isScriptURL(url)) return Promise.reject();
 
-    const nudge: boolean = behaviour.nudge !== false;
+    const nudge: boolean = behaviour.nudge !== false && !isNudgeHarmful();
     const unverified: boolean = behaviour.unverified === true;
     const anchor_: boolean = behaviour.anchor === true;
     const config: FocusEventConfig = resolveFocusEventConfig();
@@ -1002,9 +1138,14 @@ function openURL(tried: number, url: string, timeout: number, behaviour: OpenURL
     let iframe: HTMLIFrameElement | undefined = undefined;
 
     function open(): void {
+        // Browser:     Cordova apps (Android and iOS)
+        // Version:     All versions
+        // Bug:         An address opened without `_system` stays in the app; `_system` hands it to the system.
+        // Rationale:   Cordova documents `_system` as the system's web browser. That it opens a custom scheme too, and what `window.open` does with it without the plugin, is not on that page; not run.
+        // Sources:     https://cordova.apache.org/docs/en/latest/reference/cordova-plugin-inappbrowser/
         if (typeof GLOBAL.cordova !== 'undefined' && GLOBAL.cordova !== null) {
             if (typeof GLOBAL.cordova.InAppBrowser !== 'undefined') {
-                // required `cordova plugin add cordova-plugin-inappbrowser`
+                // Needs `cordova plugin add cordova-plugin-inappbrowser`.
                 GLOBAL.cordova.InAppBrowser.open(url, '_system');
             } else if (typeof GLOBAL.open === 'function') {
                 GLOBAL.open(url, '_system');
@@ -1013,8 +1154,8 @@ function openURL(tried: number, url: string, timeout: number, behaviour: OpenURL
             return;
         }
 
-        // A top-level navigation is the most permissive route the engine offers:
-        // the anchor and iframe routes are the ones refused without a gesture.
+        // `location.href` fires the first address, and a later one where the browser reports that the page has been touched. An anchor click fires the rest, and every universal link: see candidateBehaviour.
+        // No source or run on record shows a browser that lets only one of the two through without a gesture: Chrome 133 on Android wants one for both.
         if (!anchor_ && (isUserActivationActive() || isUserActivationSticky() || tried === 0)) {
             top.location.href = url;
         } else {
@@ -1035,8 +1176,11 @@ function openURL(tried: number, url: string, timeout: number, behaviour: OpenURL
             }
         }
 
-        // The nudge iframe exists to poke custom schemes on engines that ignore a location
-        // change; a page navigation needs none, and would fetch the same URL twice.
+        // Browser:     Every browser but Blink on Android: see isNudgeHarmful
+        // Version:     All versions
+        // Bug:         A custom scheme is fired once more in a hidden iframe, in case the browser ignored the navigation above.
+        // Rationale:   No browser that needs it is on record: Chrome's old page only has an iframe open an app in the Android browser and in Chrome to 18, and no longer from 25. No measurement behind 500. A web page gets no iframe, as it would be fetched twice.
+        // Sources:     https://web.archive.org/web/20150203031713/https://developer.chrome.com/multidevice/android/intents
         if (!nudge) return;
 
         try {
@@ -1070,7 +1214,7 @@ function openURL(tried: number, url: string, timeout: number, behaviour: OpenURL
     }
 
     return new Promise<void>(function (resolve: () => void, reject: () => void): void {
-        // Opt-in only. Calling a launch method from the DevTools console leaves the page without focus or user activation, and neither can be restored programmatically — pausing here lets the developer hand both back by pressing resume.
+        // Opt-in only. Calling a launch method from the DevTools console leaves the page without focus, which cannot be restored programmatically — pausing here lets the developer hand it back by pressing resume.
         if (DEBUG) debugger;
 
         const blurBinding: EventBinding = resolveEventBinding(config.blur);
@@ -1170,9 +1314,9 @@ function openURL(tried: number, url: string, timeout: number, behaviour: OpenURL
  * set it, which is exactly the document that comes back in a reload loop.
  *
  * @remarks
- * `sessionStorage` reaches back to IE8, but reading it throws outright under
- * some privacy settings and sandboxed frames, so every access is guarded and a
- * refusal simply means the cooldown is unavailable.
+ * Reading `sessionStorage` throws under some privacy settings and in some
+ * sandboxed frames, so every access is guarded and a refusal simply means the
+ * cooldown is unavailable.
  */
 function readEscapeMark(): {url: string; at: number} | null {
     try {
@@ -1211,17 +1355,22 @@ function writeEscapeMark(at: number, url: string): void {
  * Every clause is a fact about what this tab did, and every uncertainty passes:
  * a different URL passes, a missing clock passes, an engine that does not report
  * activation passes. Only a same-URL escape moments after the last one, with the
- * engine positively saying no gesture has been spent, is refused — which is the
+ * engine positively saying that no gesture is live, is refused — which is the
  * shape of a page that escaped, landed back on itself, and is escaping again on
  * its own. A reader who presses something carries a transient activation and is
  * never in this branch.
  *
- * `reloads` marks a route that always loads this page again (LINE). There an engine
+ * `reloads` marks a route that navigates this page itself (LINE). There an engine
  * that does not report activation is refused too: a loop is likelier than a reader.
  */
 function isEscapeLooping(url: string, cooldown: number, reloads: boolean): boolean {
     if (cooldown <= 0) return false;
     if (typeof NAVIGATOR === 'undefined') return false;
+    // Browser:     All browsers without `navigator.userActivation`
+    // Version:     Chrome < 72, Firefox < 120, Safari < 16.4, IE (all), Edge ≤ 18
+    // Bug:         The browser does not tell whether a gesture is live, so a loop and a reader who asks again look the same.
+    // Rationale:   The kit's own choice: the escape passes, but on a route that navigates this page itself (LINE) a second one to the same URL within the cooldown is refused. First versions by MDN, whose list has no IE. Not run in LINE.
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v8.1.14/api/Navigator.json
     if (typeof NAVIGATOR.userActivation === 'undefined') {
         if (!reloads) return false;
     } else if (NAVIGATOR.userActivation.isActive) return false;
@@ -1254,8 +1403,14 @@ function candidateBehaviour(by: AppOpenedBy, url: string): OpenURLBehaviour {
     // to wait for, and no second fetch of a page already being navigated to.
     if ((by === 'fallback' || by === 'store') && isWebURL(url)) return {nudge: false, unverified: true};
 
-    // iOS opens the app for a link activation, not for a script assigning
-    // location, and nudging an https URL in an iframe only fetches it again.
+    // Browser:     All browsers on iOS
+    // Version:     iOS ≥ 9.0
+    // Bug:         A universal link opens the app only as a navigation of the main frame, to another host than the page's, and on a user gesture: a live one, or the one that opened the page. In an iframe it only fetches the web page again.
+    // Rationale:   WebKit checks the frame, the host and the gesture, not whether a link or a script started the navigation: the anchor is a choice, not a proven need.
+    // Sources:     https://github.com/WebKit/WebKit/blob/safari-601.1.46-branch/Source/WebCore/loader/FrameLoader.cpp#L1190-L1197
+    //              https://github.com/WebKit/WebKit/blob/safari-601.1.46-branch/Source/WebKit2/UIProcess/WebPageProxy.cpp#L3337
+    //              https://github.com/WebKit/WebKit/blob/safari-601.1.46-branch/Source/WebKit2/UIProcess/API/APINavigationAction.h#L68
+    //              https://developer.apple.com/documentation/xcode/allowing-apps-and-websites-to-link-to-your-content
     if (by === 'universal') return {nudge: false, anchor: true};
 
     return {};
@@ -1276,6 +1431,59 @@ function describeAttempts(attempted: LaunchAttempt[]): string {
     for (let i: number = 0; i < attempted.length; i++) routes.push(attempted[i].by);
 
     return ' ' + attempted.length + ' candidate(s) attempted (' + joining(routes, undefined, ' \u2b62 ') + '). Read error.attempted for the URLs.';
+}
+
+// Whether the next address would cover or close Chrome's "Leave Incognito mode?" prompt before the user answers it.
+function isIncognitoPromptLost(): boolean {
+    const version: string = PlatformKit.browser.version;
+
+    // Browser:     Every browser but Chrome (Android), and WebViews
+    // Version:     All versions
+    // Bug:         The versions below come from Chrome's source and do not hold for them.
+    // Rationale:   Samsung Internet 17.0.4.3 loses its Secret mode prompt the same way and stays unfixed. A WebView does not follow `S.browser_fallback_url` by itself (its app may; one test app was run), so it needs the next address. web-platform-kit names Whale, Brave, Vivaldi and Yandex `chrome` too: they are treated as Chrome, and none was run.
+    // Sources:     Own runs of 2026-12-23 on emulators, not published
+    if (PlatformKit.os.name !== 'android' || PlatformKit.browser.name !== 'chrome' || isInWebview()) return false;
+
+    // Browser:     Chrome (Android)
+    // Version:     44 ≤ v < 117
+    // Bug:         The incognito prompt sends the page no `blur`, so the next address is fired after the timeout. Up to 110 it puts a second prompt over the first, or a web page behind it; from 111 it closes the prompt.
+    // Rationale:   From 44.0.2395.0 declining the prompt opens the `S.browser_fallback_url` of the intent, so nothing else is fired. From 117.0.5890.0 the prompt takes the focus of the page, and the kit waits by itself. Run on both sides of 44, 111 and 117 with a trial build, not yet with this code. The cost, with the app missing and a Google Play page as the fallback: nothing opens without the Play app (57–84, 92–116) or after "Stay" (57–84).
+    // Sources:     https://chromium.googlesource.com/chromium/src/+/31be329e261b
+    //              https://chromium.googlesource.com/chromium/src/+/7bcc68456cea
+    //              https://chromium.googlesource.com/chromium/src/+/b5256e2bc923
+    if (isOlder(version, '44') || !isOlder(version, '117')) return false;
+
+    // Browser:     Chrome (Android), a page in an iframe whose top page is of another origin
+    // Version:     v < 111
+    // Bug:         An intent from such an iframe does not open a web page given as its `S.browser_fallback_url` when the app is missing, so the next address is needed. A Google Play page does open the Play app from 57.
+    // Rationale:   The refusal is in the source to 111.0.5537.0 and gone in 111.0.5538.0. On 111 declining the prompt still opens nothing for an iframe (to 112.0.5564.0), but the next address would close the prompt before the user can open the app. Not run in an iframe.
+    // Sources:     https://chromium.googlesource.com/chromium/src/+/9655c8b26d71
+    //              https://github.com/chromium/chromium/blob/111.0.5563.116/components/external_intents/android/java/src/org/chromium/components/external_intents/InterceptNavigationDelegateImpl.java#L345-L347
+    return !(isCrossOriginFrame() && isOlder(version, '111'));
+}
+
+function readIncognito(): void {
+    // Browser:     Chrome (Android)
+    // Version:     44 ≤ v < 79 (115343360), 79 ≤ v < 117 (2000000000)
+    // Bug:         No API is made to tell an incognito tab. The sign all these versions share is that it is offered less storage than a normal one.
+    // Rationale:   Incognito gets 100 MiB at most (44–58), a third of 300 MiB ±10%, so 110 MiB at most (59–86, more in a server trial from 80), or 5–6.67% of the memory (87+). A normal tab gets a fifteenth of the free space and of what sites already store (44–57) or of the disk (58–78, to 66 less 1000 MiB for the system), and 60% of the disk from 79. Two mistakes remain: a normal tab reads as incognito on a nearly full disk (to 81) or a small data partition (under 2.8 GB on 58–66, 1.73 GB on 67–78, 3.33 GB from 79), and an incognito tab of 77 or 78 is missed once its sites have stored over two thirds of the 300 MiB they share, the other sites at most 190 MiB of it.
+    // Sources:     https://github.com/chromium/chromium/blob/44.0.2403.157/storage/browser/quota/quota_manager.cc#L55
+    //              https://github.com/chromium/chromium/blob/86.0.4240.281/storage/browser/quota/quota_settings.cc#L36-L61
+    //              https://github.com/chromium/chromium/blob/77.0.3865.48/storage/browser/quota/quota_manager.cc#L274-L285
+    //              https://chromium.googlesource.com/chromium/src/+/10e5fc3598c9
+    //              https://chromium.googlesource.com/chromium/src/+/1e9a49aa0ebe
+    //              https://chromium.googlesource.com/chromium/src/+/6eaf31fd5b05
+    const limit: number = isOlder(PlatformKit.browser.version, '79') ? 115343360 : 2000000000;
+
+    try {
+        if (typeof NAVIGATOR === 'undefined' || typeof NAVIGATOR.webkitTemporaryStorage === 'undefined') return;
+
+        NAVIGATOR.webkitTemporaryStorage.queryUsageAndQuota(function (_: number, quota: number): void {
+            INCOGNITO = quota < limit;
+        }, function (): void {
+        });
+    } catch (_: unknown) {
+    }
 }
 
 function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout: number, onAttempt: ((attempt: LaunchAttempt) => void) | undefined, failure: string, detected?: 'api' | 'timeout'): Promise<AppOpenedBy> {
@@ -1306,9 +1514,9 @@ function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout
 
             if (typeof url !== 'string') {
                 try {
-                    const returned: any = url();
+                    const returned: unknown = url();
 
-                    if (typeof returned === 'undefined' || returned === null || typeof returned.then !== 'function') return resolve(by);
+                    if (!isThenable(returned)) return resolve(by);
 
                     return void returned.then(function (): void {
                         resolve(by);
@@ -1320,12 +1528,17 @@ function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], timeout
                 }
             }
 
+            // Declining the incognito prompt opens the fallback in this URL, so in such a tab this candidate is the last.
+            const prompted: boolean = by === 'intent' && /;S\.browser_fallback_url=https?(?::|%3a)/i.test(url) && !isScriptURL(url) && isIncognitoPromptLost();
+
+            if (prompted) readIncognito();
+
             openURL(index, url, timeout, candidateBehaviour(by, url))
                 .then(function (): void {
                     resolve(by);
                 })
                 .catch(function (): void {
-                    step(index + 1);
+                    step(prompted && INCOGNITO ? total : index + 1);
                 });
         }
 
@@ -1339,8 +1552,11 @@ function openIntent(url: string, failure: string): Promise<void> {
     });
 }
 
-// getInstalledRelatedApps answers in single-digit milliseconds when it works;
-// the cap only exists so a browser that never settles cannot stall the launch.
+// Browser:     Chrome (Android)
+// Version:     v ≥ 80
+// Bug:         The launch waits for `getInstalledRelatedApps()`, so a late answer would hold it back.
+// Rationale:   200 is the kit's choice; a later answer is ignored. Chrome 133 on an emulator answered in 15–141 ms after a tap, and in 57–1208 ms while the page was still loading.
+// Sources:     https://developer.chrome.com/docs/capabilities/get-installed-related-apps
 const DETECT_INSTALLED_DEADLINE: number = 200;
 
 /**
@@ -1351,11 +1567,19 @@ const DETECT_INSTALLED_DEADLINE: number = 200;
  */
 function detectablePackage(options: AppOpenOptions, packageName: string | undefined): string | null {
     if (options.detectInstalled === 'off') return null;
+
+    // Browser:     All browsers on every system but Android
+    // Version:     All versions
+    // Bug:         `getInstalledRelatedApps()` never lists an Android app there, though Chrome on the desktop has it from 80.
+    // Rationale:   The platform `play` is known on Android alone. The desktop lists nothing to 84, `windows` apps on Windows from 85 and installed web apps from 140 (by Chrome's page; in the source from 139). No browser on iOS has the function.
+    // Sources:     https://developer.chrome.com/docs/capabilities/get-installed-related-apps
+    //              https://raw.githubusercontent.com/mdn/browser-compat-data/v8.1.14/api/Navigator.json
+    //              https://github.com/chromium/chromium/blob/133.0.6943.49/components/installedapp/android/java/src/org/chromium/components/installedapp/InstalledAppProviderImpl.java#L52
     if (PlatformKit.os.name !== 'android') return null;
     if (typeof packageName === 'undefined') return null;
-    if (typeof NAVIGATOR === 'undefined' || typeof (NAVIGATOR as any).getInstalledRelatedApps !== 'function') return null;
+    if (typeof NAVIGATOR === 'undefined' || typeof NAVIGATOR.getInstalledRelatedApps !== 'function') return null;
 
-    const doc: Document | undefined = GLOBAL.document as Document | undefined;
+    const doc: DocumentLike | undefined = GLOBAL.document;
 
     if (typeof doc === 'undefined' || typeof doc.querySelector !== 'function' || doc.querySelector('link[rel="manifest"]') === null) return null;
 
@@ -1380,7 +1604,12 @@ function detectInstalledApp(packageName: string): Promise<InstalledVerdict> {
         }, DETECT_INSTALLED_DEADLINE);
 
         try {
-            (NAVIGATOR as any).getInstalledRelatedApps().then(function (apps: any): void {
+            if (typeof NAVIGATOR === 'undefined' || typeof NAVIGATOR.getInstalledRelatedApps !== 'function') {
+                clearTimeout(timer);
+                return settle('unknown');
+            }
+
+            NAVIGATOR.getInstalledRelatedApps().then(function (apps: RelatedApplicationLike[]): void {
                 clearTimeout(timer);
 
                 if (!apps || typeof apps.length !== 'number') return settle('unknown');
@@ -1389,8 +1618,12 @@ function detectInstalledApp(packageName: string): Promise<InstalledVerdict> {
                     if (apps[i] && apps[i].platform === 'play' && apps[i].id === packageName) return settle('installed');
                 }
 
-                // Empty means "no mutually-declared installed app" — absent
-                // only for a caller who vouched for the mutual declaration.
+                // Browser:     Chrome (Android)
+                // Version:     v ≥ 80
+                // Bug:         The list is empty in an incognito tab, whether the app is installed or not.
+                // Rationale:   The specification asks for it; run on Chrome 133. It is also empty where app and page do not name each other, so an empty list counts only for a caller who vouched for that (`strict`).
+                // Sources:     https://wicg.github.io/get-installed-related-apps/spec/#privacy-considerations
+                //              https://github.com/chromium/chromium/blob/133.0.6943.49/components/installedapp/android/java/src/org/chromium/components/installedapp/InstalledAppProviderImpl.java#L207-L211
                 settle('absent');
             }, function (): void {
                 clearTimeout(timer);
@@ -1414,7 +1647,11 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
     const resolved: [AppOpenedBy, URLStringOrFallback][] = [];
     const os: OS = PlatformKit.os.name;
 
-    // Linux (ChromeOS, Tizen, webOS, …) has no store or app option of its own, as web-platform-kit 0.0.5 had no 'linux'.
+    // Browser:     All browsers on Linux (ChromeOS, Tizen, webOS, KaiOS) and on an unknown system
+    // Version:     All versions
+    // Bug:         `AppOpenOptions` has no block for them, so there is nothing to build a candidate from.
+    // Rationale:   web-platform-kit names them `linux` from 0.0.6 and `unknown` before; without this line `app()` threw a TypeError on `linux`.
+    // Sources:     Commit 5c0423e of this repository
     if (os === 'unknown' || os === 'linux') throw createLaunchError('unsupported-os', 'Cannot resolve app open options: unsupported or undetected OS. (userAgent: "' + PlatformKit.userAgent + '")', []);
 
     // common
@@ -1475,10 +1712,24 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
             }
 
             // scheme / packageName / fallback ⭢ intent
-            // Chrome and Firefox open Google Play for a missing `package=`, before a function fallback can run and
-            // with every store switched off: the package is named only where that, or an http(s) fallback, is the wish.
-            // The fallback is the https Play page: Chrome drops any other scheme and opens the Play app from this one, query included.
-            // https://source.chromium.org/chromium/chromium/src/+/main:components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+            //
+            // Browser:     All browsers on Android (the bug was read in Chrome and Firefox)
+            // Version:     All versions (Chrome read at 44, 57 and 133; Firefox from 41.0)
+            // Bug:         An intent whose `package=` app is missing, and which has no http(s) fallback, opens Google Play by itself, before a function fallback can run and with every store switched off.
+            // Rationale:   So the package is named only where Play, or an http(s) fallback, is the wish. Firefox still tries Play before that fallback while "Open links in apps" is on "Ask" (the default from 135; it asks first) or "Always".
+            // Sources:     https://github.com/chromium/chromium/blob/133.0.6943.49/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java#L1091-L1118
+            //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_162_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L162-L169
+            //              https://bugzilla.mozilla.org/show_bug.cgi?id=1999033
+            //              https://bugzilla.mozilla.org/show_bug.cgi?id=1168980
+            //              https://bugzilla.mozilla.org/show_bug.cgi?id=1919888
+            //
+            // Browser:     All browsers on Android (the bug was read in Chrome)
+            // Version:     All versions (read at 44, 57 and 133)
+            // Bug:         An `S.browser_fallback_url` that is not http(s) is dropped, so Play is named by its https page.
+            // Rationale:   From 57 Chrome opens the Play app from that page (in incognito not on 85–91): with `id` and `referrer` alone to 130, with the whole query from 131.0.6744.0. Before 57 it opens as a web page.
+            // Sources:     https://github.com/chromium/chromium/blob/133.0.6943.49/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java#L564-L568
+            //              https://github.com/chromium/chromium/blob/133.0.6943.49/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java#L630-L642
+            //              https://chromium.googlesource.com/chromium/src/+/c350fcc871f9
             if (allowIntent && typeof scheme !== 'undefined' && typeof intent === 'undefined') {
                 if (typeof fallback === 'string' && isWebURL(fallback)) intent = createIntentURL(scheme, packageName, fallback);
                 else if (typeof packageName !== 'undefined' && typeof fallback === 'undefined' && (allowAppStore || allowWebStore)) intent = createIntentURL(scheme, packageName, createWebStoreURL(packageName, os, language, country, storeParams));
@@ -1583,6 +1834,12 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
 }
 
 function canOpenIntent(): boolean {
+    // Browser:     All browsers on every system but Android
+    // Version:     All versions
+    // Bug:         `intent:` is the URL form of an Android intent, so it starts nothing on another system.
+    // Rationale:   Chrome documents it for Android alone. By its source ChromeOS hands such a URL to an installed Android app too (not run), but web-platform-kit names ChromeOS `linux`, for which the kit has no options.
+    // Sources:     https://developer.chrome.com/docs/android/intents
+    //              https://github.com/chromium/chromium/blob/140.0.7339.80/chrome/browser/chromeos/arc/arc_external_protocol_dialog.cc#L679-L684
     if (PlatformKit.os.name !== 'android') return false;
 
     const browser: Browsers = PlatformKit.browser.name;
@@ -1590,144 +1847,217 @@ function canOpenIntent(): boolean {
 
     // Browser:     Samsung Internet
     // Version:     17.0.1.69 ≤ v < 17.0.7.34
-    // Bug:         An `intent://` launch leaves a new empty tab behind; reported on 17.0.1.69, not on 16 and below.
-    // Rationale:   The thread reports 17.0.4.3 fixed it; the upper bound is native-fn's, which cites no source beyond this thread.
+    // Bug:         An `intent://` link with `target=_blank` leaves a new empty tab behind; reported on 17.0.1.69, not on 16 and below.
+    // Rationale:   The thread reports 17.0.4.3 fixed it; the upper bound is native-fn's, which links this thread alone and names Samsung's release notes without a link. Off: `location.href`, which the kit uses, left no tab on 17.0.1.69, 17.0.4.3, 17.0.6.9 and 17.0.7.34, and the line below never matches, as the user agent says `17.0` alone. isEarlySamsungInternet17() tells this range.
     // Sources:     https://web.archive.org/web/20221003115030/https://forum.developer.samsung.com/t/chrome-intent-scheme/20237
-    if (browser === 'samsung' && PlatformKit.compareVersion(version, '17.0.1.69') >= 0 && PlatformKit.compareVersion(version, '17.0.7.34') < 0) return false;
+    // if (browser === 'samsung' && PlatformKit.compareVersion(version, '17.0.1.69') >= 0 && PlatformKit.compareVersion(version, '17.0.7.34') < 0) return false;
 
-    // Browser:     Firefox
+    // Browser:     Firefox (Android)
     // Version:     v < 41.0
-    // Bug:         `intent://` links cannot launch apps because Intent URI handling is not implemented yet.
-    // Rationale:   The Firefox for Android 41.0 release notes list “Open Android applications from a webpage via Intent URIs” as a new feature, implying earlier versions did not support it.
-    // Sources:     https://bugzilla.mozilla.org/show_bug.cgi?id=851693
+    // Bug:         `intent://` links open nothing: Intent URIs are not handled yet.
+    // Rationale:   The 41.0 release notes list them as new; in the bug that added them the author says that such links did nothing before. An old Firefox Focus on a WebView is refused with them, without a source: web-platform-kit reads `Focus/6.1.1` as Firefox 6.1.1.
+    // Sources:     https://www.firefox.com/en-US/firefox/android/41.0/releasenotes/
+    //              https://bugzilla.mozilla.org/show_bug.cgi?id=851693#c37
+    //              https://raw.githubusercontent.com/faisalman/ua-parser-js/1.0.35/test/browser-test.json
     if (browser === 'firefox' && isOlder(version, '41.0')) return false;
 
-    // Browser:     Firefox
+    // Browser:     Firefox (Android)
     // Version:     59.0 ≤ v < 68.11.0
-    // Bug:         When an `intent://` URL contains a `package` parameter, Firefox may incorrectly redirect to the Play Store (or fail to launch the installed app) even if the app is already installed.
-    // Rationale:   Bugzilla bug 851693 comments report a regression in the 59.x range where a `package` parameter causes Play Store redirection; no explicit fix is documented for 58–68 Fennec, and 68.11.0 is announced as the final Fennec release, so we conservatively assume the entire 58–68.10.* range is impacted.
+    // Bug:         An `intent://` URL with `package=` goes to its http(s) fallback, or without one to the Play Store, although the app is installed; without `package=` the app opens.
+    // Rationale:   59 is the version of the report, not a known start: the code is the same in 58.0.2. 68.11.0 is the last release of this Firefox, not a fix; the user agent says 68.0 on every 68.x, so all of them are refused.
     // Sources:     https://bugzilla.mozilla.org/show_bug.cgi?id=1453784
+    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_58_0_2_RELEASE/mobile/android/components/ContentDispatchChooser.js#L59
+    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_68_11_0_RELEASE/mobile/android/components/ContentDispatchChooser.js#L73
+    //              https://www.firefox.com/en-US/firefox/android/68.11.0/releasenotes/
+    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_68_11_0_RELEASE/build/moz.configure/init.configure#L1207
     if (browser === 'firefox' && PlatformKit.compareVersion(version, '59.0') >= 0 && PlatformKit.compareVersion(version, '68.11.0') < 0) return false;
 
-    // Browser:     Firefox
+    // Browser:     Firefox (Android)
     // Version:     80.0 ≤ v < 82.0
-    // Bug:         Index links / `intent://` URLs may open the Play Store instead of the already-installed target app when loaded inside Firefox for Android (Fenix).
-    // Rationale:   GitHub issue mozilla-mobile/fenix#12746 and related Support threads describe installed apps being ignored and links going to Play Store starting from 79; follow-up comments indicate fixes landing and QA verification around 81–82.
+    // Bug:         An `intent://` URL opens the Play Store although its `package=` app is installed, where that app has no screen for the URL. With an http(s) fallback 80 does so only while "Open links in apps" is on.
+    // Rationale:   Reported on an 80 Nightly. The source code of Firefox gives another range, 79–80: 79.0.1 has the same code, and 81.1.0 ships the fix.
     // Sources:     https://github.com/mozilla-mobile/fenix/issues/12746
+    //              https://github.com/mozilla-mobile/fenix/blob/v79.0.1/buildSrc/src/main/java/AndroidComponents.kt#L6
+    //              https://github.com/mozilla-mobile/android-components/blob/v48.0.11/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L170-L176
+    //              https://github.com/mozilla-mobile/android-components/commit/cf408af371de721fb67231cdae02e3fe5ea5094f
+    //              https://github.com/mozilla-mobile/fenix/blob/v81.1.0/buildSrc/src/main/java/AndroidComponents.kt#L6
     if (browser === 'firefox' && PlatformKit.compareVersion(version, '80.0') >= 0 && PlatformKit.compareVersion(version, '82.0') < 0) return false;
 
-    // Browser:     Firefox
+    // Browser:     Firefox (Android)
     // Version:     96.0 ≤ v < 107.0
-    // Bug:         `S.browser_fallback_url` is always followed even when the target app is installed and should handle the intent, causing the fallback URL to load unnecessarily and potentially leaking SameSite=Strict cookies across contexts.
-    // Rationale:   Fenix issue #23397 reports `S.browser_fallback_url` always being executed in 96.2.0, and CVE-2022-45413 documents the SameSite cookie leak for Firefox for Android versions prior to 107, so we treat 96–106.* as affected.
+    // Bug:         `S.browser_fallback_url` opens although the app is installed; without a fallback the same intent opens the app.
+    // Rationale:   96.2.0 is the version of the report, and 107 fixed a cookie leak on this path (CVE-2022-45413), not this. The source code of Firefox gives another range, 79–134, or 79–132 where the fallback is a Play page: Firefox takes the fallback while "Open links in apps" is off, and off is the default up to 134.
     // Sources:     https://github.com/mozilla-mobile/fenix/issues/23397
+    //              https://github.com/mozilla-mobile/android-components/blob/v48.0.11/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksInterceptor.kt#L116-L120
+    //              https://github.com/mozilla-mobile/android-components/blob/v96.0.0/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksInterceptor.kt#L121-L125
+    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_133_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L123-L127
+    //              https://bugzilla.mozilla.org/show_bug.cgi?id=1791201
+    //              https://bugzilla.mozilla.org/show_bug.cgi?id=1919888
     if (browser === 'firefox' && PlatformKit.compareVersion(version, '96.0') >= 0 && PlatformKit.compareVersion(version, '107.0') < 0) return false;
 
-    // Browser:     Opera
+    // Browser:     Opera (Android)
     // Version:     v < 14.0
-    // Bug:         Presto-based Opera for Android does not reliably support Chrome-style `intent://` links for launching installed apps.
-    // Rationale:   Opera switched from Presto to Chromium around Opera 14; prior to this, its engine did not fully implement Chrome-specific Android Intent URI semantics.
-    // Sources:     https://forums.opera.com/topic/11318
+    // Bug:         `intent://` links are not known to work in these versions, which run on Presto.
+    // Rationale:   14 is the first Opera on Chromium; no source ties intents to it. Opera announced `intent://` with the 37.1 beta, so 14–37.0 may not open them either. Opera Touch runs on Chromium but is refused too, without a source: web-platform-kit reads `OPT/1.10.33` as Opera 1.10.33.
+    // Sources:     https://web.archive.org/web/20201129184242/https://dev.opera.com/blog/opera-14-for-android-is-out/
+    //              https://blogs.opera.com/mobile/2016/08/help-us-test-new-opera-browser-android/
+    //              https://raw.githubusercontent.com/mdn/browser-compat-data/main/browsers/opera_android.json
+    //              https://raw.githubusercontent.com/faisalman/ua-parser-js/1.0.35/test/browser-test.json
     if (browser === 'opera' && isOlder(version, '14.0')) return false;
 
     // Browser:     WeChat / QQ / Qzone / Baidu / Weibo (Android in-app browsers)
-    // Bug:         `intent://` has no chance to launch in these webviews; the Weibo partner whitelist covers scheme / universal link only, not intent.
-    // Rationale:   See isFullyBlockedInAppBrowser and isPartnerAppOnly — the single sources of truth for these environments.
-    // Sources:     https://www.redream.cn/2023/11/29/h5%E5%94%A4%E8%B5%B7app/
+    // Version:     All versions
+    // Bug:         App launches from these in-app browsers are blocked, or kept for apps on a whitelist.
+    // Rationale:   See isFullyBlockedInAppBrowser and isPartnerAppOnly. The table of inapp-debugger (source in the next block) lists `intent://` as not working in WeChat; no source tests it in the others, so a declared Weibo partner gets its scheme and not its intent.
+    // Sources:     https://segmentfault.com/a/1190000017488991
     if (isFullyBlockedInAppBrowser() || isPartnerAppOnly()) return false;
 
-    // Browser:     Facebook / Instagram / TikTok in-app browsers
-    // Version:
-    // Bug:         `intent://` links are blocked; evidence is intent-specific, so custom schemes are NOT gated by this check.
-    // Rationale:   WeChat was moved to isFullyBlockedInAppBrowser (full block: scheme + intent + market) and removed from this tail to keep a single source of truth.
+    // Browser:     Facebook / Messenger / Instagram / TikTok / TikTok Lite (Android in-app browsers)
+    // Version:     All versions (reported on Facebook 481, Messenger 481, Instagram 355 and Threads 355; Threads is not refused)
+    // Bug:         `intent://` links open nothing. Custom schemes are not refused here, though one of the reports has `googlechrome://` failing in Instagram too.
+    // Rationale:   The reports are of 2024-10 and 2024-11; one of 2015 has it failing in Facebook where the app is missing. The author of inapp-debugger saw it on these versions and wrote on 2024-11-13 that the latest builds are fixed. The table there only calls TikTok not dependable, and TikTok Lite (`ultralite`) is refused for its likeness to it, without a source.
     // Sources:     https://developers.facebook.com/community/threads/470205278761649
+    //              https://github.com/shalanah/inapp-debugger/issues/11#issuecomment-2472050698
+    //              https://github.com/shalanah/inapp-debugger/issues/11#issuecomment-2451756000
+    //              https://stackoverflow.com/q/28453733
+    //              https://github.com/shalanah/inapp-debugger/blob/656028aba4/README.md
+    //              https://github.com/faisalman/ua-parser-js/commit/d28d74fea786
     return !(/(?:fban\/fbios|fb_iab\/fb4a)(?!.+fbav)|;fbav\/[\w.]+;/i.test(PlatformKit.userAgent) || /instagram[\/ ][-\w.]+/i.test(PlatformKit.userAgent) || /musical_ly(?:.+app_?version\/|_)[\w.]+/i.test(PlatformKit.userAgent) || /ultralite app_version\/[\w.]+/i.test(PlatformKit.userAgent));
 }
 
 function canOpenUniversal(assumeAllowedInApp: boolean = false): boolean {
+    // Browser:     All browsers on iOS; every other system is refused with them
+    // Version:     iOS < 9.0; on other systems all versions
+    // Bug:         Before iOS 9 a universal link is an ordinary web link: it opens the site in Safari, never the app. The options of the other systems have no `universal`.
+    // Rationale:   Apple brought universal links with iOS 9. macOS has them from 10.15, but the macOS options have no `universal`.
+    // Sources:     https://web.archive.org/web/20151230163719/https://developer.apple.com/library/ios/documentation/General/Conceptual/AppSearch/UniversalLinks.html
+    //              https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.associated-domains
     if (PlatformKit.os.name !== 'ios' || isOlder(PlatformKit.os.version, '9.0')) return false;
 
-    // Partner-gated environments (Weibo): bypassable only by declared partnership; hard blocks below are never bypassed
+    // Browser:     Weibo (iOS in-app browser)
+    // Version:     All versions
+    // Bug:         Universal links do not open the app.
+    // Rationale:   Said by the maintainer of callapp-lib on 2020-07-07. That a declared partner may use them is taken from the code of callapp-lib alone; the blocks below hold for a partner too.
+    // Sources:     https://github.com/suanmei/callapp-lib/issues/67#issuecomment-654792397
+    //              https://github.com/suanmei/callapp-lib/blob/1dcd4ca51e5e156d7a50da36e85a2bfb9a9e9d8d/src/index.ts#L195-L214
     if (isPartnerAppOnly() && !assumeAllowedInApp) return false;
 
     const userAgent: string = PlatformKit.userAgent;
 
     // Browser:     WeChat (iOS in-app browser)
     // Version:     v < 7.0.5
-    // Bug:         Universal Links inside the WeChat webview do not launch third-party apps; 7.0.5 lifted the restriction.
-    // Rationale:   Originally observed by callapp-lib (2019); re-confirmed by 2023 field reports stating Safari supports UL,
-    //              WeChat supports it from 7.0.5, while UC/QQ browsers still do not. Note that a Universal Link only triggers
-    //              when it is cross-domain relative to the current page — same-domain links are treated as in-page navigation by iOS.
-    // Sources:     https://www.redream.cn/2023/11/29/h5%E5%94%A4%E8%B5%B7app/
+    // Bug:         Universal links do not open the app.
+    // Rationale:   7.0.5 (2019-07-16) is reported to let them through again. Jiguang's FAQ has the block begin after 6.6.1, so older versions are refused without a source. No document of WeChat on it was found. WeCom also sends `MicroMessenger/7.0.1` and is refused with it.
+    // Sources:     https://juejin.cn/post/6844903941159780360
+    //              https://github.com/suanmei/callapp-lib/commit/e87adb5406
+    //              https://docs.jiguang.cn/jmlink/client/iOS/ios_faq
+    //              https://github.com/suanmei/callapp-lib/issues/148
     const wechat: RegExpMatchArray | null = userAgent.match(/micromessenger\/(\d+(?:\.\d+)*)/i);
 
     if (wechat !== null && PlatformKit.compareVersion(wechat[1], '7.0.5') < 0) return false;
 
-    // Browser:     QQ (iOS) / QQBrowser / UC Browser
-    // Version:
-    // Bug:         Universal Links navigate to the fallback website instead of launching the target app.
-    // Rationale:   QQ app blocked UL since 2018-12-23 and QQBrowser since 2019-05-01 (callapp-lib field notes); UC and QQ browsers are still reported as unsupported as of 2023.
-    // Sources:     https://www.redream.cn/2023/11/29/h5%E5%94%A4%E8%B5%B7app/
+    // Browser:     QQ (iOS in-app browser) / QQ Browser / UC Browser (iOS)
+    // Version:     All versions
+    // Bug:         Universal links are reported not to open the app.
+    // Rationale:   Reports disagree for all three. Blocked: QQ and UC in 2017-12, QQ in 2018-12 and 2020-08, QQ Browser in 2019-05, UC in 2020-08. Working: UC in 2021-07, QQ Browser in 2023-08, all three in the table of call-app (iPhone XR, no date), QQ in Umeng's documents (all but some device models).
+    // Sources:     https://harttle.land/2017/12/24/launch-app-from-browser.html
+    //              https://github.com/suanmei/callapp-lib/commit/258705a5fa
+    //              https://github.com/suanmei/callapp-lib/issues/98
+    //              https://github.com/suanmei/callapp-lib/commit/2eb09725e8
+    //              https://juejin.cn/post/6858486353806491655
+    //              https://github.com/suanmei/callapp-lib/issues/120
+    //              https://www.v2ex.com/t/961956
+    //              https://github.com/zhuanzhuanfe/call-app/blob/master/README.md
+    //              https://devs.umeng.com/docs/191212/detail/212402
     if (/ qq\/[\d.]+/i.test(userAgent) || /m?qqbrowser\/[\d.]+/i.test(userAgent) || /ucbrowser\/[\d.]+/i.test(userAgent)) return false;
 
     // Browser:     Qzone (iOS in-app browser)
-    // Version:
-    // Bug:         Universal Links are blocked; no partner escape hatch is known (unlike Weibo — see isPartnerAppOnly).
-    // Rationale:   Based on callapp-lib observations (2019); no independent re-verification found after 2019, so we conservatively keep it blocked.
-    // Sources:     https://github.com/suanmei/callapp-lib/blob/master/src/index.ts
+    // Version:     All versions
+    // Bug:         Universal links are taken to be blocked.
+    // Rationale:   callapp-lib fires the scheme instead since 2020-07-07 and gives no reason; no other report was found.
+    // Sources:     https://github.com/suanmei/callapp-lib/commit/6aea256446
+    //              https://github.com/suanmei/callapp-lib/blob/1dcd4ca51e5e156d7a50da36e85a2bfb9a9e9d8d/src/index.ts#L209-L211
     return !/qzone\/.*_qz_[\d.]+/i.test(userAgent);
 }
 
 function canOpenScheme(assumeAllowedInApp: boolean = false): boolean {
     const os: OS = PlatformKit.os.name;
 
+    // See isFullyBlockedInAppBrowser and isPartnerAppOnly.
     if (os === 'android') return !isFullyBlockedInAppBrowser() && (!isPartnerAppOnly() || assumeAllowedInApp);
+
+    // Browser:     WeChat (iOS in-app browser)
+    // Version:     All versions
+    // Bug:         Custom schemes open nothing. For apps or sites on WeChat's own whitelist the sources disagree.
+    // Rationale:   The maintainer of callapp-lib calls a universal link the only way out on iOS. WeChat documents its own open tag as the way, for the app bound to the domain of the page. WeCom also sends `MicroMessenger/7.0.1` and is refused with it. QQ and QQ Browser are let through, though a 2021-07 report has neither opening an app and one of 2023-08 has QQ Browser stopping schemes. For Weibo see isPartnerAppOnly.
+    // Sources:     https://github.com/suanmei/callapp-lib/issues/63#issuecomment-517688339
+    //              https://developers.weixin.qq.com/doc/oplatform/Mobile_App/WeChat_H5_Launch_APP.html
+    //              https://github.com/suanmei/callapp-lib/issues/148
+    //              https://www.v2ex.com/t/961956
     if (os === 'ios') return !/micromessenger\/[\w.]+/i.test(PlatformKit.userAgent) && (!isPartnerAppOnly() || assumeAllowedInApp);
 
-    // No in-app scheme blocklist evidence on windows / macos
+    // Browser:     All browsers on Windows, macOS and every other system
+    // Version:     All versions
+    // Bug:         None known: no report of an in-app browser that blocks custom schemes there is on record.
+    // Rationale:   Not reached today, as the kit asks this on Android and iOS only.
+    // Sources:     None found
     return true;
 }
 
 function isFullyBlockedInAppBrowser(): boolean {
-    // Android-only judgment: on iOS, WeChat >= 7.0.5 allows Universal Links (see canOpenUniversal)
+    // Browser:     WeChat / QQ / Qzone / Baidu (Android in-app browsers)
+    // Version:     All versions
+    // Bug:         Custom schemes and other ways to open an app are blocked but for apps or sites on a whitelist, so every candidate but a web page only burns its timeout.
+    // Rationale:   WeChat by a 2023 report and Baidu by the author of callapp-lib; Qzone by the code of callapp-lib alone. QQ is disputed: blocked by a 2018 article and, from an iframe, by a 2024 pull request, working by a 2021 report and in callapp-lib. Unlike for Weibo, `assumeAllowedInApp` does not lift this for a whitelisted app. iOS has its own rules: see canOpenUniversal and canOpenScheme.
+    // Sources:     https://www.redream.cn/2023/11/29/h5%E5%94%A4%E8%B5%B7app/
+    //              https://suanmei.github.io/2018/08/23/h5_call_app/
+    //              https://github.com/suanmei/callapp-lib/blob/1dcd4ca51e5e156d7a50da36e85a2bfb9a9e9d8d/src/index.ts#L227-L233
+    //              https://segmentfault.com/a/1190000017488991
+    //              https://github.com/suanmei/callapp-lib/pull/150
+    //              https://github.com/suanmei/callapp-lib/issues/120
     if (PlatformKit.os.name !== 'android') return false;
 
     const userAgent: string = PlatformKit.userAgent;
 
-    // Browser:     WeChat / QQ / Qzone / Baidu (Android in-app browsers)
-    // Bug:         Custom schemes, intent:// and market:// are all blocked (whitelist-only webviews), so every non-https candidate burns its timeout without any chance of launching.
-    // Rationale:   callapp-lib routes these environments straight to the fallback URL on Android; 2023 field reports confirm all Android launch methods remain banned inside WeChat. Weibo is partner-gated rather than fully blocked — see isPartnerAppOnly.
-    // Sources:     https://www.redream.cn/2023/11/29/h5%E5%94%A4%E8%B5%B7app/
     return /micromessenger\/[\w.]+/i.test(userAgent) || / qq\/[\d.]+/i.test(userAgent) || /qzone\/.*_qz_[\d.]+/i.test(userAgent) || /baiduboxapp\/[\d.]+/i.test(userAgent);
 }
 
 function isPartnerAppOnly(): boolean {
-    // Browser:     Weibo (iOS & Android in-app browser)
-    // Version:
-    // Bug:         Launches are whitelist-gated: only apps registered as Weibo partners can open via scheme / universal link; non-partner apps are routed straight to the store (iOS) or fallback (Android).
-    // Rationale:   callapp-lib models this as the `isSupportWeibo` opt-in — `Browser.isWeibo && !isSupportWeibo` appears in both its iOS and Android branches, and Weibo is the only environment given a partner escape hatch there. Partnership cannot be detected at runtime; callers declare it via AppInfo.assumeAllowedInApp.
-    // Sources:     https://github.com/suanmei/callapp-lib/blob/master/src/index.ts
+    // Browser:     Weibo (iOS and Android in-app browser)
+    // Version:     All versions
+    // Bug:         Custom schemes open an app only where Weibo has put the app, or the domain of the page, on its whitelist; the same is taken to hold for universal links on iOS.
+    // Rationale:   The whitelist is described by the maintainer of callapp-lib; that it covers universal links is read from the opt-in `isSupportWeibo` of that library alone. No way for a page to read its own standing was found, so the caller declares it with `assumeAllowedInApp`. A 2019-10 report has Weibo on Android opening apps.
+    // Sources:     https://github.com/suanmei/callapp-lib/issues/17#issuecomment-453128016
+    //              https://suanmei.github.io/2018/08/23/h5_call_app/
+    //              https://github.com/suanmei/callapp-lib/commit/400b16ff8e
+    //              https://github.com/suanmei/callapp-lib/issues/75
     return /weibo.*weibo__[\d.]+/i.test(PlatformKit.userAgent);
 }
 
 function canOpenXSafari(): boolean {
+    // See canEscapeWebview: on macOS the scheme opens Safari too, but the kit does not use it there.
     if (PlatformKit.os.name !== 'ios') return false;
 
     const version: string = PlatformKit.os.version;
 
-    // Browser:     iOS webviews (WKWebView-based in-app browsers)
-    // Version:     v < 15.0, 16.0 ≤ v < 17.0
-    // Bug:         `x-safari-https://` is an undocumented Safari scheme; iOS 16 ignores it and no evidence of support exists below 15, so the navigation would burn its timeout without any chance of escaping.
-    // Rationale:   The scheme was macOS-only until Safari picked it up on iOS; a June 2024 field retest confirms it opens Safari on iOS 15 / 17 / 18 while reporting the iOS 16 gap explicitly, so both the known-broken and the untested ranges are excluded.
+    // Browser:     All webviews on iOS
+    // Version:     iOS < 15.0, 16.0 ≤ iOS < 17.0
+    // Bug:         `x-safari-https://` opens nothing: Safari does not know this undocumented scheme yet.
+    // Rationale:   Reported to work on iOS 17.5.1 and 18, and not on 16. iOS 15 is let through for one test, which its author withdrew the next day: "Doesn't work on 15 or 16!". Safari in the 13.2, 13.7, 14.0 and 15.0 simulators does not declare the scheme; in 17.0 and 17.2 it does not either, and in 18.0 it does, so 17.0–17.4 may fail as well (not run), though a comment on the WebKit bug has it working from "at least v17.0+".
     // Sources:     https://christiantietze.de/posts/2023/05/safari-for-mac-url-scheme/
+    //              https://g0v.social/@yee/112641945839495473
+    //              https://mastodon.social/@timonus/112649050598787046
+    //              https://bugs.webkit.org/show_bug.cgi?id=240025
     if (isOlder(version, '15.0')) return false;
     if (PlatformKit.compareVersion(version, '16.0') >= 0 && isOlder(version, '17.0')) return false;
 
-    // Browser:     Facebook / Instagram (iOS in-app browsers)
-    // Version:
-    // Bug:         `x-safari-https://` navigations are intercepted and silently dropped — no error, no fallback — so the attempt only burns its timeout.
-    // Rationale:   Field reports through 2025–2026 confirm Meta blocks the scheme (browser piggyback schemes like `googlechromes://` still prompt, so the block is scheme-specific); no version lifting it is known, so both apps stay excluded.
+    // Browser:     Facebook / Instagram / Threads (iOS in-app browsers)
+    // Version:     All versions (reported from Instagram 417, on Facebook 550 and on Threads from 2026-03)
+    // Bug:         A link or a location change to `x-safari-https://` is dropped without an error, so the attempt only burns its timeout.
+    // Rationale:   Instagram 410 and Facebook 543 still opened it (Instagram up to 416, one user believes), but no version is read here. Facebook and Threads let it through by `window.open`, which the kit uses in Cordova apps only. Messenger is named `facebook` by web-platform-kit and refused with it, though the table of inapp-debugger lists it as working. That table has X (Twitter), TikTok and Snapchat dropping it too; they are not refused here.
     // Sources:     https://github.com/shalanah/inapp-debugger/issues/16
+    //              https://github.com/shalanah/inapp-debugger/blob/656028aba4/README.md
+    //              https://github.com/Naverny-Borshchu/map/pull/108
     const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
 
     if (inAppBrowser === 'facebook' || inAppBrowser === 'instagram' || inAppBrowser === 'threads') return false;
@@ -1744,26 +2074,33 @@ function canEscapeWebview(): boolean {
 
     const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
 
-    // KakaoTalk and LINE ship dedicated escape routes that work on both Android and iOS
+    // See createEscapeWebviewDoor. The system is not read, so a KakaoTalk or LINE user agent on Windows or macOS gives `true` too.
     if (inAppBrowser === 'kakaotalk' || inAppBrowser === 'line') return true;
 
+    // Android and iOS: see canOpenIntent and canOpenXSafari.
     if (PlatformKit.os.name === 'android') return canOpenIntent();
     if (PlatformKit.os.name === 'ios') return canOpenXSafari();
 
-    // No known escape route for windows / macos webviews
+    // Browser:     All other webviews on Windows, macOS and every other system
+    // Version:     All versions
+    // Bug:         The kit has no way out of them.
+    // Rationale:   Two schemes were found, neither run from a webview. `microsoft-edge:` opens Edge, but Edge and its WebView2 control block it. `x-safari-https://` opens Safari on macOS and is undocumented.
+    // Sources:     https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-app#microsoft-edge-uri-scheme
+    //              https://textslashplain.com/2022/07/18/edge-url-schemes
+    //              https://christiantietze.de/posts/2023/05/safari-for-mac-url-scheme/
     return false;
 }
 
-// `ms-settings:` needs Windows 10. `PlatformKit.os.version` mixes marketing names with
-// numbers, and `compareVersion` cannot rank the names — `'95'` and `'98'` parse as numbers
-// larger than 10, while `'XP'` and `'NT 4.0'` parse as NaN. Both would otherwise pass.
 function canOpenWindowsSetting(version: string): boolean {
+    // Browser:     All browsers on Windows
+    // Version:     Windows < 10, a version that is not told, and every one given as a name (XP, Vista, ME, RT, NT x.x, Server 20xx)
+    // Bug:         Microsoft documents `ms-settings:` for Windows 10 and names no such page for an older Windows on a PC.
+    // Rationale:   `95`, `98` and `2000` would rank above 10 by their number, so they are refused by name; `Win95;` and `Win98;` of Netscape 4 still pass, as web-platform-kit reads `95;` and `98;`. No source was found that says in words that Windows 8.1 lacks the scheme.
+    // Sources:     https://learn.microsoft.com/en-us/previous-versions/windows/apps/dn741261(v=win.10)
+    //              https://www.iana.org/assignments/uri-schemes/prov/ms-settings
     if (version.length === 0) return false;
 
-    // Non-numeric marketing names — XP, Vista, ME, RT, NT x.x, server 20xx — all predate 10
     if (/^\d/.test(version) === false) return false;
-
-    // Numeric names that are not kernel versions
     if (version === '95' || version === '98' || version === '2000') return false;
 
     return PlatformKit.compareVersion(version, '10') >= 0;
@@ -1773,6 +2110,27 @@ function canOpenSetting(): boolean {
     const os: OS = PlatformKit.os.name;
     const version: string = PlatformKit.os.version;
 
+    // Browser:     All browsers on Linux (ChromeOS, Tizen, webOS, KaiOS) and on an unknown system
+    // Version:     All versions
+    // Bug:         `SETTING_URL` has no table for them.
+    // Rationale:   web-platform-kit names them `linux` from 0.0.6 and `unknown` before. Whether any of them has a URL for its settings was not looked into.
+    // Sources:     Commit 5c0423e of this repository
+    //
+    // Browser:     All browsers on iOS
+    // Version:     All versions
+    // Bug:         No public URL opens any of the panes offered here.
+    // Rationale:   The documented `UIApplication.openSettingsURLString` opens the calling app's own page, and one from iOS 18.3 the choice of default apps. One answer from 2019 has the undocumented `App-prefs:` working from a page on iOS 13.
+    // Sources:     https://developer.apple.com/documentation/uikit/uiapplication/opensettingsurlstring
+    //              https://stackoverflow.com/a/58502269
+    //
+    // Browser:     All browsers on macOS
+    // Version:     macOS < 10.10
+    // Bug:         The scheme `x-apple.systempreferences:` does not exist yet.
+    // Rationale:   Two third-party sources date it to 10.10; no source from Apple was found.
+    // Sources:     https://stackoverflow.com/a/24703872
+    //              https://www.mbsplugins.de/archive/2020-04-05/MacOS_System_Preference_Links/monkeybreadsoftware_blog_xojo
+    //
+    // Android and Windows: see canOpenIntent and canOpenWindowsSetting.
     return !(
         os === 'unknown'
         || os === 'linux'
@@ -1839,12 +2197,35 @@ function createIntentURL(scheme: string, packageName?: string, fallback?: string
 function createAppStoreURL(id: string, os: Exclude<OS, 'unknown' | 'linux'>, storeParams?: Record<string, string>): string {
     switch (os) {
         case 'android':
+            // Browser:     All browsers on Android
+            // Version:     All versions
+            // Bug:         `market:` opens the Play Store app, where an https Play link may open in the browser.
+            // Rationale:   From an archived page of Android, which gives `market:` for links in an app and the web address for a web site; the current one lists only the https form and `market://launch`. Chrome does nothing with `market:` on a device without the Play Store.
+            // Sources:     https://web.archive.org/web/20140218151021/http://developer.android.com/distribute/googleplay/promote/linking.html
             return appendStoreParams('market://details?id=' + id, storeParams);
         case 'ios':
+            // Browser:     All browsers on iOS
+            // Version:     All versions
+            // Bug:         `itms-apps:` opens the App Store app without a stop at a web page.
+            // Rationale:   No page of Apple on `itms-apps:` was found, and it was not run; Chromium's code for iOS counts it as an App Store scheme. `mt` is the media type, 8 an iOS app, by an answer on Stack Overflow; Apple shows `?mt=8` without explaining it.
+            // Sources:     https://github.com/chromium/chromium/blob/133.0.6943.49/ios/chrome/browser/shared/model/url/url_util.mm#L122
+            //              https://developer.apple.com/library/archive/qa/qa1629/_index.html
+            //              https://stackoverflow.com/a/6774015
             return appendStoreParams('itms-apps://itunes.apple.com/app/id' + id + '?mt=8', storeParams);
         case 'windows':
+            // Browser:     All browsers on Windows
+            // Version:     All versions; documented for Windows 10 and 11
+            // Bug:         `ms-windows-store:` opens the page of the product in the Microsoft Store app.
+            // Rationale:   The form that Microsoft recommends for one product; those by package family name and app id are deprecated.
+            // Sources:     https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-store-app
             return appendStoreParams('ms-windows-store://pdp/?ProductId=' + id, storeParams);
         case 'macos':
+            // Browser:     All browsers on macOS
+            // Version:     All versions
+            // Bug:         `macappstore:` opens the App Store app.
+            // Rationale:   `mt` is the media type, 12 a Mac app, by the same answer as for iOS. Apple documents neither, but links from its support page with `macappstores:` and `mt=12`; the App Store app of macOS 26.3 registers both schemes.
+            // Sources:     https://stackoverflow.com/a/5656762
+            //              https://stackoverflow.com/a/6774015
             return appendStoreParams('macappstore://itunes.apple.com/app/id' + id + '?mt=12', storeParams);
         default:
             return os satisfies never;
@@ -1856,6 +2237,12 @@ function createWebStoreURL(id: string, os: Exclude<OS, 'unknown' | 'linux'>, lan
     const countryPath: string = typeof resolved !== 'undefined' ? resolved.toLowerCase() + '/' : '';
     let url: string;
 
+    // Browser:     All browsers on Android, iOS, Windows and macOS
+    // Version:     All versions
+    // Bug:         Each system's store has a web address of its own.
+    // Rationale:   Google and Microsoft document theirs. `mt` is as in createAppStoreURL; `itunes.apple.com` redirects to `apps.apple.com` and drops `mt=8` on the way; an iPhone or iPad user agent is sent to `itms-appss://apps.apple.com` (asked with curl on 2026-12-24). No official page was found for `hl` and `gl` at Google and Microsoft or `l` at Apple.
+    // Sources:     https://developer.android.com/distribute/marketing-tools/linking-to-google-play
+    //              https://learn.microsoft.com/en-us/windows/apps/publish/view-app-identity-details
     switch (os) {
         case 'android':
             url = 'https://play.google.com/store/apps/details?id=' + id;
@@ -1890,7 +2277,6 @@ function appendStoreParams(url: string, params?: Record<string, string>): string
     if (typeof params === 'undefined') return url;
 
     for (const key in params) {
-        // eslint-disable-next-line no-prototype-builtins
         if (Object.prototype.hasOwnProperty.call(params, key) && typeof params[key] === 'string') {
             url = appendURLParameter(url, escapeURIComponentString(key) + '=' + escapeURIComponentString(params[key]));
         }
@@ -1907,7 +2293,7 @@ function appendURLParameter(url: string, parameter: string): string {
     return base + (base.indexOf('?') === -1 ? '?' : '&') + parameter + hash;
 }
 
-// The page LINE reloads carries the parameter: without it, both loads are the same URL.
+// LINE's route loads the page again with `openExternalBrowser=1` in its URL. It is taken out here, so that isEscapeLooping sees the same URL on both loads.
 function stripLineParameter(url: string): string {
     const index: number = url.indexOf('#');
     const base: string = index === -1 ? url : url.substring(0, index);
@@ -1919,29 +2305,37 @@ function stripLineParameter(url: string): string {
 function createEscapeWebviewDoor(url: string): EscapeWebviewDoor | undefined {
     const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
 
-    // KakaoTalk hands the URL to the system default browser via its own scheme
-    // https://burndogfather.com/271
+    // Browser:     KakaoTalk (Android and iOS in-app browser)
+    // Version:     All versions
+    // Bug:         Links open in KakaoTalk's own browser; its scheme `kakaotalk://web/openExternal` hands the URL to an external one.
+    // Rationale:   Kakao does not document it. Reported to work on both in 2023-05 and on iOS in 2024-10, there not on a page opened from an AlimTalk button. One of 2026-08 stays in KakaoTalk, with a Branch link fired on load without a tap.
+    // Sources:     https://burndogfather.com/271
+    //              https://devtalk.kakao.com/t/140411
+    //              https://devtalk.kakao.com/t/branch/151358
     if (inAppBrowser === 'kakaotalk') return {route: 'kakaotalk', url: 'kakaotalk://web/openExternal?url=' + escapeURIComponentString(url), observable: true};
 
-    // LINE documents the `openExternalBrowser=1` query parameter for this exact purpose
-    // https://developers.line.biz/en/docs/line-login/using-line-url-scheme/#opening-url-in-external-browser
-    // The page navigates to itself either way, so an app that ignores the hint
-    // is indistinguishable from one that honours it: issued, never confirmed.
+    // Browser:     LINE (Android and iOS in-app browser)
+    // Version:     All versions
+    // Bug:         Links open in LINE's own browser; with `openExternalBrowser=1` the URL opens in an external one.
+    // Rationale:   Documented by LINE for iOS and Android, without effect on a LIFF page and not supported in LINE for PC, which is not told apart here. The page navigates to `url` either way, so an app that ignores the parameter looks the same: issued, never confirmed.
+    // Sources:     https://developers.line.biz/en/docs/line-login/using-line-url-scheme/#opening-url-in-external-browser
     if (inAppBrowser === 'line') return {route: 'line', url: appendURLParameter(stripLineParameter(url), 'openExternalBrowser=1'), observable: false};
 
-    // Chrome is pinned because a bare VIEW intent can resolve right back into the
-    // hosting app. No `S.browser_fallback_url`: the only URL there is to fall back
-    // to is this very page, and a webview that cannot open the intent would then
-    // reload it and escape again, without end.
+    // Browser:     All other webviews on Android
+    // Version:     All versions
+    // Bug:         An intent without a package may open any app that claims the domain, the hosting app too. A fallback could only be `url` itself, by default this page: where the hosting app opens it, the page loads and escapes again without end.
+    // Rationale:   From Android 12 an app takes it only if it is approved for the domain; otherwise the default browser does. The price of naming Chrome: another default browser is passed over, and nothing opens without Chrome. The fallback went after 44 escapes a minute in the field (commit e6d30d1).
+    // Sources:     https://developer.android.com/about/versions/12/behavior-changes-all
+    //              https://developer.android.com/reference/android/content/Intent#setPackage(java.lang.String)
     if (PlatformKit.os.name === 'android' && canOpenIntent()) return {route: 'intent', url: createIntentURL(url, 'com.android.chrome'), observable: true};
 
-    // `x-safari-` prefixes the whole http(s) URL and always opens Safari — see canOpenXSafari for the version gate
+    // `x-safari-` goes before the whole URL: see canOpenXSafari. Safari declares `x-safari-https` alone (macOS 26.3, iOS 18.0 and 26.2 simulators), so an `http:` page may get no way out here; not run.
     if (PlatformKit.os.name === 'ios' && canOpenXSafari()) return {route: 'x-safari', url: 'x-safari-' + url, observable: true};
 
     return undefined;
 }
 
-// `encodeURIComponent` throws on half a surrogate pair (a text cut inside an emoji): it becomes U+FFFD, as in `toWellFormed()`.
+// `encodeURIComponent` throws on half a surrogate pair (a text cut inside an emoji). The half becomes U+FFFD, as with `String.prototype.toWellFormed()`.
 function toWellFormed(value: string): string {
     return value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, function (match: string): string {
         return match.length === 2 ? match : '\uFFFD';
@@ -1955,7 +2349,7 @@ function escapeURIComponentString(value: string): string {
         });
 }
 
-// An extension (`ext. 12`, `x12`, `;ext=12`, `내선 12`) goes after a pause (`,`): dialers do not read RFC 3966's `;ext=`. `#` would start the URL's fragment.
+// An extension (`ext. 12`, `x12`, `;ext=12`, `내선 12`) goes after a pause (`,`): Android's own dialer does not read RFC 3966's `;ext=`. `#` would start the URL's fragment.
 function formatPhoneNumber(value: string): string {
     const extension: RegExpMatchArray | null = value.match(/^(.*?\d.*?)[\s;,(]*(?:ext(?:ension|n)?\.?|x|\uB0B4\uC120(?:\uBC88\uD638)?)\s*[=:.]?\s*(\d+)\D*$/i);
     const number: string = extension === null ? value : extension[1];
@@ -2033,35 +2427,40 @@ function flatten<T>(arrays: T[][]): T[] {
 }
 
 function isUserActivationActive(): boolean {
+    // Browser:     Browsers without `navigator.userActivation`
+    // Version:     Chrome < 72, Firefox < 120, Safari < 16.4, IE (all), Edge ≤ 18
+    // Bug:         They do not tell whether the page was touched, so it counts as untouched: a candidate after the first goes through an anchor click (see openURL).
+    // Rationale:   Found by feature detection, not by number: the first versions are from MDN, whose list has no IE.
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v8.1.14/api/UserActivation.json
     return typeof NAVIGATOR !== 'undefined' && typeof NAVIGATOR.userActivation !== 'undefined' && NAVIGATOR.userActivation.isActive;
 }
 
 /**
- * Whether this document has ever been activated — including the activation a
- * link click hands down to the page it opens, which is what separates "the
- * reader tapped a link to get here" from "the reader typed the address". The
- * engine's external-protocol gate reads the same state.
+ * Whether this document has ever been activated. A page reached from another page
+ * of the same origin may keep that page's activation (Chrome from 142); a page
+ * reached from another origin starts without one.
  *
  * @remarks
- * A hint for choosing the route, never a verdict on whether to try: a
- * top-level navigation to a scheme reaches the OS with no activation at all.
+ * A hint for choosing the route, never a verdict on whether to try: what a
+ * browser does without a gesture differs, and Chrome on Android starts no app
+ * by itself then (https://developer.chrome.com/docs/android/intents).
  * Deliberately not polyfilled either — watching for clicks in this document
- * cannot see an activation inherited from the navigation, so a hand-rolled flag
- * would report `false` for the very case this exists to catch.
+ * cannot see an activation kept from the page before.
  */
 function isUserActivationSticky(): boolean {
+    // See isUserActivationActive.
     return typeof NAVIGATOR !== 'undefined'
         && typeof NAVIGATOR.userActivation !== 'undefined'
         && typeof NAVIGATOR.userActivation.hasBeenActive !== 'undefined'
         && NAVIGATOR.userActivation.hasBeenActive;
 }
 
-// The File System Access API throws in a cross-origin frame, where `<input type="file">` works.
+// A `top` of another origin can be compared but not read, so getTopmostWindow() gives this window instead of it.
 function isCrossOriginFrame(): boolean {
     return typeof GLOBAL.top !== 'undefined' && GLOBAL.top !== null && GLOBAL.top !== GLOBAL.window && getTopmostWindow() !== GLOBAL.top;
 }
 
-// The API's rule for a suffix; anything else makes it throw.
+// What `showOpenFilePicker()` takes as an `accept` entry: a suffix of at most 16 characters, dot included, or a MIME type without parameters. It throws on anything else.
 function isPickerAccept(accepts: string[]): boolean {
     for (let i: number = 0; i < accepts.length; i++) {
         if (!/^(?:\.[a-z\d+.]{0,14}[a-z\d+]|[^\s\/;,]+\/[^\s\/;,]+)$/i.test(accepts[i])) return false;
@@ -2071,10 +2470,17 @@ function isPickerAccept(accepts: string[]): boolean {
 }
 
 function canShowDirectoryPicker(): boolean {
+    // Browser:     Browsers without the File System Access API, and every browser in a frame of another origin than the top page
+    // Version:     Chrome and Edge < 86, Chrome (Android) < 132, Firefox (all), Safari (all), IE (all); in such a frame all versions
+    // Bug:         `showOpenFilePicker()` and `showDirectoryPicker()` do not exist there, and in such a frame they fail with a `SecurityError`; `<input type="file">` is used instead.
+    // Rationale:   Found by feature detection, not by number: the first versions are from MDN. The rule for frames is from the specification; not run in a frame.
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v8.1.14/api/Window.json
+    //              https://raw.githubusercontent.com/WICG/file-system-access/main/index.bs
     return typeof GLOBAL.showDirectoryPicker === 'function' && !isCrossOriginFrame();
 }
 
 function canShowOpenFilePicker(): boolean {
+    // See canShowDirectoryPicker.
     return typeof GLOBAL.showOpenFilePicker === 'function' && !isCrossOriginFrame();
 }
 
@@ -2115,9 +2521,17 @@ function setWebkitRelativePath(file: File, path: string = file.webkitRelativePat
     return file;
 }
 
-// `oncancel` alone says nothing: `<dialog>` brought it (Chrome 37, Safari 15.4) long before file inputs fired it
-// (Chrome 113, Firefox 91, Safari 16.4). Safari 16.4 also brought `navigator.userActivation`.
 function hasInputCancelEvent(): boolean {
+    // Browser:     All browsers; the engine is read, as a webview may not tell the version of its browser
+    // Version:     Chrome and Edge < 113, Firefox < 91, Safari < 16.4, IE (all)
+    // Bug:         A file input fires nothing when the picker is closed without a choice.
+    // Rationale:   Run on Android on both sides: Chromium 112 and 113, Firefox 90 and 91. Safari was run below the line only (15.6, iOS 15.5); 16.4 is from Apple's notes and is told by `navigator.userActivation`, which came with it. An `oncancel` on the element is no sign: Chrome and Safari had it before. Any other engine, such as ArkWeb, is taken to have no event, without a source.
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v8.1.14/api/HTMLInputElement.json
+    //              https://raw.githubusercontent.com/mdn/browser-compat-data/v5.3.0/api/HTMLInputElement.json
+    //              https://bugzilla.mozilla.org/show_bug.cgi?id=1719703
+    //              https://developer.apple.com/documentation/safari-release-notes/safari-16_4-release-notes
+    //              https://github.com/chromium/chromium/blob/112.0.5615.49/third_party/blink/renderer/core/dom/global_event_handlers.idl#L40
+    //              https://github.com/WebKit/WebKit/blob/releases/Apple/Safari-16.3-macOS-13.2/Source/WebCore/dom/GlobalEventHandlers.idl#L36
     const engine: string = PlatformKit.engine.name;
 
     if (engine === 'blink') return !isOlder(PlatformKit.engine.version, '113');
@@ -2127,12 +2541,22 @@ function hasInputCancelEvent(): boolean {
     return false;
 }
 
-// These files reach the input well after the page has its focus back, so a focus without files is not a cancel:
-// a folder is still read and, in Chrome and Firefox, confirmed by the user; and Safari on macOS converts an
-// HEIC photo first when `accept` names an image type (`image/*` names none).
+// Whether the files can reach the input long after the page has its focus back: a focus without files is no cancel then.
 function canArriveLate(input: HTMLInputElement): boolean {
+    // Browser:     Browsers whose file inputs fire no `cancel`: see hasInputCancelEvent
+    // Version:     Chrome and Edge < 113, Firefox < 91, Safari < 16.4, IE (all)
+    // Bug:         After a folder is picked Chrome and Firefox ask once more to confirm the upload, with the page already in focus.
+    // Rationale:   No version is read here. Chrome asks from 66 and Firefox from 85; older versions and Safari are treated alike, as the folder has to be read there too. Run on Chrome 80 (macOS), not on Firefox.
+    // Sources:     https://chromium.googlesource.com/chromium/src/+/2a02a69e3173
+    //              https://bugzilla.mozilla.org/show_bug.cgi?id=1338637
+    //              https://github.com/WebKit/WebKit/blob/releases/Apple/Safari-16.3-macOS-13.2/Source/WebCore/html/FileInputType.cpp#L418-L424
     if (input.webkitdirectory) return true;
 
+    // Browser:     Safari (macOS)
+    // Version:     v < 16.4
+    // Bug:         A HEIC photo is converted after the panel has closed when `accept` names image types without HEIC; `image/*` names none.
+    // Rationale:   The test also takes an `accept` that names HEIC, where nothing is converted. The conversion is in WebKit from Safari 14, and older versions are treated alike. From 16.4 this is not asked: see hasInputCancelEvent. Not run with a HEIC file.
+    // Sources:     https://bugs.webkit.org/show_bug.cgi?id=213347
     return PlatformKit.engine.name === 'webKit' && PlatformKit.os.name === 'macos' && /image\/[^*]|\.(?:jp|png|gif|tif|bmp|ico|hei)/i.test(input.accept);
 }
 
@@ -2197,15 +2621,22 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
             done(false);
         }
 
+        function oncancel(): void {
+            done(false);
+        }
+
         module.onchange = function (): void {
             done(true);
         };
 
         if (CLEANUP_INPUT_ELEMENT !== null) CLEANUP_INPUT_ELEMENT();
 
-        module.oncancel = function (): void {
-            done(false);
-        };
+        // Browser:     Firefox
+        // Version:     91 ≤ v < 117
+        // Bug:         The input fires `cancel`, but a function assigned to `oncancel` is never called: Firefox has no such property yet.
+        // Rationale:   It came with 117. On 91.1.0 a listener was called and `oncancel` was not.
+        // Sources:     https://bugzilla.mozilla.org/show_bug.cgi?id=1834141
+        EventKit.add(module, 'cancel', oncancel);
 
         if (!hasInputCancelEvent()) {
             module.onclick = function (): void {
@@ -2214,6 +2645,11 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
                     if (visibilityBinding.configured) EventKit.add(visibilityBinding.target, visibilityBinding.type, onvisibilitychange);
                 }
 
+                // Browser:     Browsers whose file inputs fire no `cancel`: see hasInputCancelEvent
+                // Version:     Chrome and Edge < 113, Firefox < 91, Safari < 16.4, IE (all)
+                // Bug:         A click on the page means that the picker is closed, but the user's click that called `filepicker()` may still be on its way to the document.
+                // Rationale:   No measurement behind 100: it only has to outlast that click.
+                // Sources:     None found
                 setTimeout(function (): void {
                     EventKit.add(topDocument, 'click', onclick);
                 }, 100);
@@ -2228,6 +2664,7 @@ function resolveFile(module: HTMLInputElement | Promise<FileSystemDirectoryHandl
             CLEANUP_INPUT_ELEMENT = null;
 
             try {
+                EventKit.remove(module, 'cancel', oncancel);
                 if (focusBinding.configured) EventKit.remove(focusBinding.target, focusBinding.type, onfocus);
                 if (visibilityBinding.configured) EventKit.remove(visibilityBinding.target, visibilityBinding.type, onvisibilitychange);
                 EventKit.remove(topDocument, 'click', onclick);
@@ -2334,6 +2771,7 @@ const LaunchKit: LaunchKitInstance = {
         },
 
         get userActivation(): UserActivationState {
+            // See isUserActivationActive.
             if (typeof NAVIGATOR === 'undefined' || typeof NAVIGATOR.userActivation === 'undefined') return 'unknown';
             if (NAVIGATOR.userActivation.isActive) return 'active';
 
@@ -2385,7 +2823,7 @@ const LaunchKit: LaunchKitInstance = {
                     }
                 } else if (verdict === 'absent' && options.detectInstalled === 'strict') {
                     // Trusted absence: skip the launches that can only burn
-                    // their timeout, and open the store now.
+                    // their timeout, and go on to the fallback or the store now.
                     const kept: [AppOpenedBy, URLStringOrFallback][] = [];
 
                     for (let i: number = 0; i < urls.length; i++) {
@@ -2432,8 +2870,14 @@ const LaunchKit: LaunchKitInstance = {
         if (to.length > 0) url += joining(to, sanitizeSMSRecipient);
 
         if (typeof options.body !== 'undefined') {
-            // iOS < 7 needs ';body=', iOS 7 cannot prefill body at all, iOS 8+ needs '&body=', everything else follows RFC 5724 '?body='
-            // https://weblog.west-wind.com/posts/2013/Oct/09/Prefilling-an-SMS-on-Mobile-Devices-with-the-sms-Uri-Scheme
+            // Browser:     All browsers on iOS
+            // Version:     iOS < 8.0 (`;`), iOS ≥ 8.0 (`&`)
+            // Bug:         The text is not taken after the `?` of RFC 5724, but after `;` up to iOS 7 and after `&` from iOS 8.
+            // Rationale:   Reports only, as Apple documents no text at all, and not run on an iPhone. iOS 7 is reported to take it in some cases alone, such as a number with an earlier conversation. `&` is reported to work on iOS 8 to 10; an answer of 2021 wants `sms://<number>/&body=` instead, and a comment under it has `sms:<number>?&body=` working on iOS 15, macOS 11.6 and Android 10. Every other system gets `?`, though that answer gives `&` for the Mac too.
+            // Sources:     https://weblog.west-wind.com/posts/2013/Oct/09/Prefilling-an-SMS-on-Mobile-Devices-with-the-sms-Uri-Scheme
+            //              https://stackoverflow.com/a/39572784
+            //              https://stackoverflow.com/a/70440688
+            //              https://www.rfc-editor.org/rfc/rfc5724
             if (PlatformKit.os.name !== 'ios') url += '?';
             else if (!isOlder(PlatformKit.os.version, '8.0')) url += '&';
             else url += ';';
@@ -2471,7 +2915,12 @@ const LaunchKit: LaunchKitInstance = {
 
         switch (PlatformKit.os.name) {
             case 'android':
-                // `geo:` has no standard form for a route: a route opens the Google Maps URL alone.
+                // Browser:     All browsers on Android
+                // Version:     All versions
+                // Bug:         `geo:` names a place or a search, not a route, so for directions nothing but the fallback is tried: the caller's `fallback`, else Google Maps on the web.
+                // Rationale:   Google gives routes a scheme of their own, `google.navigation:`, which starts from the current place; RFC 5870 has no parameter for one.
+                // Sources:     https://developer.android.com/guide/components/google-maps-intents
+                //              https://www.rfc-editor.org/rfc/rfc5870.txt
                 if (typeof options.directions !== 'undefined') break;
 
                 if (typeof options.coordinate !== 'undefined') {
@@ -2491,6 +2940,11 @@ const LaunchKit: LaunchKitInstance = {
                 break;
             case 'ios':
             case 'macos':
+                // Browser:     All browsers on iOS and macOS
+                // Version:     All versions
+                // Bug:         Apple Maps takes a place, a search or a route as `ll`, `q`, `daddr` and `saddr`, and the zoom as `z`.
+                // Rationale:   Apple documents these for http://maps.apple.com and says that map links have no `maps` scheme: `maps:` is undocumented. Maps on macOS 26.3 registers it; not run on a Mac or an iPhone. Apple allows `z` only together with `ll` (or `sll`, by its examples); it is sent with a search or a route too.
+                // Sources:     https://web.archive.org/web/20201216210353/https://developer.apple.com/library/archive/featuredarticles/iPhoneURLScheme_Reference/MapLinks/MapLinks.html
                 if (typeof options.directions !== 'undefined') {
                     if (typeof options.directions.destination !== 'undefined') params.push('daddr=' + encodeMapValue(options.directions.destination));
                     if (typeof options.directions.origin !== 'undefined') params.push('saddr=' + encodeMapValue(options.directions.origin));
@@ -2508,6 +2962,12 @@ const LaunchKit: LaunchKitInstance = {
 
                 break;
             case 'windows':
+                // Browser:     All browsers on Windows
+                // Version:     All versions
+                // Bug:         The Windows Maps app takes a coordinate as `cp`, a place by name as `where`, a business as `q`, a route as `rtp` and the zoom as `lvl`.
+                // Rationale:   From Microsoft's table, by which a text point of a route needs `adr.` before it; the code leaves that out, and sends `label` as `q`. The app is retired: out of the Store since 2025-07, made nonfunctional by its last update and not preinstalled from Windows 11 24H2. Where it is missing the fallback page should open; not run.
+                // Sources:     https://web.archive.org/web/20240604173209/https://learn.microsoft.com/en-us/windows/uwp/launch-resume/launch-maps-app
+                //              https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features-resources
                 if (typeof options.directions !== 'undefined') {
                     params.push('rtp=' + encodeBingRoutePoint(options.directions.origin) + '~' + encodeBingRoutePoint(options.directions.destination));
                 } else if (typeof options.coordinate !== 'undefined') {
@@ -2623,12 +3083,21 @@ const LaunchKit: LaunchKitInstance = {
 
         switch (os) {
             case 'android':
-                // https://developer.android.com/reference/android/provider/Settings
+                // Browser:     All browsers on Android
+                // Version:     Android < 2.0 (accessibility), < 5.1 (battery), < 1.5 (accounts, storage)
+                // Bug:         The action of the pane is not in the SDK yet, so only the general settings are tried.
+                // Rationale:   API levels 5, 22 and 3. 5.0 already has the battery screen under the same action, which the SDK of that version only hides. Stock Android accepts none of these actions from a browser before the 2023-03 build of Android 13, by its manifests (no BROWSABLE category), the general one included. Run on Android 9 and 12L, where none opens, and on 14, where they do.
+                // Sources:     https://developer.android.com/reference/android/provider/Settings
+                //              https://developer.android.com/guide/topics/manifest/uses-sdk-element#ApiLevels
+                //              https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-5.0.0_r1/AndroidManifest.xml
+                //              https://source.android.com/docs/setup/reference/build-numbers
+                //              https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-13.0.0_r31/AndroidManifest.xml
+                //              https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-13.0.0_r32/AndroidManifest.xml
                 if (
-                    (type === 'accessibility' && isOlder(version, '2.0'))    // API 5
-                    || (type === 'battery' && isOlder(version, '5.1'))       // API 22
-                    || (type === 'accounts' && isOlder(version, '1.5'))      // API 3
-                    || (type === 'storage' && isOlder(version, '1.5'))       // API 3
+                    (type === 'accessibility' && isOlder(version, '2.0'))
+                    || (type === 'battery' && isOlder(version, '5.1'))
+                    || (type === 'accounts' && isOlder(version, '1.5'))
+                    || (type === 'storage' && isOlder(version, '1.5'))
                     || type === 'general'
                 ) {
                     urls.push(SETTING_URL.android.general);
@@ -2639,10 +3108,40 @@ const LaunchKit: LaunchKitInstance = {
                 urls.push(SETTING_URL.android.general);
                 break;
             case 'windows':
+                // Browser:     All browsers on Windows
+                // Version:     Windows ≥ 10
+                // Bug:         The kit has one `ms-settings:` page for each pane, and no second one to try after it.
+                // Rationale:   `system`, `network` and `easeofaccess` are not in Microsoft's list, which has `network-status` and `easeofaccess-*`. What Windows does with a page it does not know was not run.
+                // Sources:     https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings
                 urls.push(SETTING_URL.windows[type]);
                 break;
             case 'macos':
-                // https://www.apple.com/uk/newsroom/2018/06/apple-introduces-macos-mojave/
+                // Browser:     All browsers on macOS
+                // Version:     macOS < 10.14 (appearance)
+                // Bug:         There is no Dark Mode yet, so System Preferences is opened without a pane.
+                // Rationale:   Dark Mode came with 10.14. The pane asked for from there to 12, `com.apple.preference.general`, is listed as not opening by URL, so it may open without a pane as well.
+                // Sources:     https://www.apple.com/uk/newsroom/2018/06/apple-introduces-macos-mojave/
+                //              https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Monterey.md
+                //
+                // Browser:     All browsers on macOS
+                // Version:     macOS < 10.15 (battery)
+                // Bug:         The pane is still called Energy Saver.
+                // Rationale:   Battery replaced it on MacBooks in macOS 11; a desktop Mac keeps Energy Saver on 11 and 12 and is asked for Battery all the same. The line is drawn at 10.15 because Safari and Firefox (87+) report 10.15 on every later macOS, so a real 10.15 is asked for a pane it does not have. A list of 2020 has Energy Saver as not opening by URL.
+                // Sources:     https://www.macworld.com/article/234372/macos-big-sur-the-new-battery-system-preference.html
+                //              https://support.apple.com/guide/mac-help/mchlp1168/12.0/mac/12.0
+                //              https://bugs.webkit.org/show_bug.cgi?id=216593
+                //              https://bugzilla.mozilla.org/show_bug.cgi?id=1679929
+                //              https://www.mbsplugins.de/archive/2020-04-05/MacOS_System_Preference_Links/monkeybreadsoftware_blog_xojo
+                //
+                // Browser:     All browsers on macOS
+                // Version:     macOS < 13.0 (every pane)
+                // Bug:         The app is still System Preferences, whose panes have other ids.
+                // Rationale:   macOS 13 made it System Settings, with an id ending in `-Settings.extension` for most panes. In Safari, in Firefox and in Chromium on a plain http page the old ids are used on later systems too, as these report 10.15; the settings panes of macOS 26.3 still name them as their former ids. From 10.11 only a pane that allows it opens by URL: a list of 2020 has seven of these as closed, Energy Saver among them, and one of macOS 12.2.1 five.
+                // Sources:     https://developer.apple.com/videos/play/wwdc2022/10074/
+                //              https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Ventura.md
+                //              https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Monterey.md
+                //              https://stackoverflow.com/a/24703872
+                //              https://www.mbsplugins.de/archive/2020-04-05/MacOS_System_Preference_Links/monkeybreadsoftware_blog_xojo
                 if (type === 'appearance' && isOlder(version, '10.14')) urls.push(SETTING_URL.macos.general);
                 else if (type === 'battery' && isOlder(version, '10.15')) urls.push(MACOS_ENERGY_SAVER_URL);
                 else if (isOlder(version, '13.0')) urls.push(SETTING_URL.macos[type]);
@@ -2700,5 +3199,8 @@ const LaunchKit: LaunchKitInstance = {
             });
     },
 }
+
+// Asked before the first tap too, as an answer that comes after the first timeout is too late.
+if (isIncognitoPromptLost()) readIncognito();
 
 export default LaunchKit;

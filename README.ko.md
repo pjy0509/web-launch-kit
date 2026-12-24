@@ -175,8 +175,8 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
   | 없음 | 허용 안 함 | 없음 | 없음 |
   | 함수, 기타 URL | 무관 | 없음 | 없음 |
 
-- 앱이 없으면 브라우저가 첫 후보 안에서 `S.browser_fallback_url`을 직접 엽니다. 뒤의 후보는 실행되지 않습니다. `package=`만 있으면 Google Play를 엽니다.
-- `package=`가 없으면 같은 스킴을 처리하는 다른 앱이 열릴 수 있습니다. 스킴이 겹칠 수 있으면 `fallback`에 http(s) URL을 지정합니다. `packageName`의 앱만 열립니다.
+- 앱이 없으면 브라우저가 첫 후보 안에서 `S.browser_fallback_url`을 직접 엽니다. 뒤의 후보는 실행되지 않습니다. `package=`만 있으면 Google Play를 엽니다. 웹뷰는 폴백을 직접 열지 않으므로 뒤의 후보도 실행합니다.
+- `package=`가 없으면 같은 스킴을 처리하는 다른 앱이 열릴 수 있습니다. 스킴이 겹칠 수 있으면 `fallback`에 http(s) URL을 지정합니다. 그러면 인텐트는 `packageName`의 앱만 엽니다. `intent://`가 동작하지 않는 환경과 웹뷰에서는 `scheme`도 시도합니다.
 - `allowIntent: false`면 후보를 `scheme`, `fallback`, 스토어 순으로 시도합니다. 직접 지정한 `intent`도 제외되지만, `intent`에서 파싱한 스킴·패키지·폴백은 사용합니다.
 
 ### 후보 판정
@@ -224,7 +224,7 @@ flowchart TD
     anchor --> web
     assign --> web{"http(s) fallback 또는 스토어 페이지?"}
     web -->|예| resolved
-    web -->|아니요| plain{"Cordova 또는 유니버설 링크?"}
+    web -->|아니요| plain{"Cordova, 유니버설 링크 또는 Android Chromium?"}
     plain -->|아니요| iframe["URL을 연 숨긴 iframe(500 ms 후 제거)"]
     plain -->|예| left
     iframe --> left{"timeout 안에 숨김, blur, pagehide 발생?"}
@@ -291,7 +291,26 @@ await LaunchKit.app({
 - 페이지에 `<link rel="manifest">`가 있음
 - 패키지 이름을 지정함: `packageName` 또는 `intent`의 `package=`
 
-200 ms보다 늦은 응답은 무시합니다. API는 매니페스트의 `related_applications`에 앱이 있고 앱의 `assetlinks.json`에 페이지 출처가 있을 때만 앱을 반환합니다.
+200 ms보다 늦은 응답은 무시합니다. API는 페이지와 앱이 서로를 등록했을 때만 앱을 반환합니다.
+
+- 페이지: 매니페스트의 `related_applications`에 앱을 등록합니다. Chrome은 앞의 세 항목만 확인합니다.
+- 앱: `AndroidManifest.xml`의 `asset_statements`에 페이지 출처를 등록합니다. 사이트의 `assetlinks.json`은 확인하지 않습니다.
+
+```json
+{
+  "related_applications": [{ "platform": "play", "id": "com.example.myapp" }]
+}
+```
+
+```xml
+<!-- AndroidManifest.xml의 <application> 안 -->
+<meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
+
+<!-- res/values/strings.xml -->
+<string name="asset_statements" translatable="false">
+  [{ \"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": { \"namespace\": \"web\", \"site\": \"https://example.com\" } }]
+</string>
+```
 
 | 값 | 동작 |
 | --- | --- |
@@ -299,7 +318,11 @@ await LaunchKit.app({
 | `'strict'` | 빈 응답을 미설치로 판정 · 스킴과 intent를 제외하고 다음 후보(폴백 또는 스토어)를 대기 없이 열기 |
 | `'off'` | 호출하지 않음 |
 
-- 설치된 앱도 `assetlinks.json`에 페이지 출처가 없으면 빈 응답을 반환합니다. `'strict'`는 `assetlinks.json`에 페이지 출처가 있을 때만 사용합니다.
+- 다음 경우에는 앱이 설치되어 있어도 빈 응답을 반환합니다. `'strict'`는 이때도 폴백이나 스토어를 엽니다.
+  - 시크릿 모드
+  - 앱의 `asset_statements`에 페이지 출처가 없음
+  - 매니페스트를 불러오지 못했거나 앱이 네 번째 이후 항목임
+- `'strict'`는 페이지와 앱이 서로를 등록했을 때만 사용합니다.
 - 후보가 하나도 남지 않게 되는 경우에는 아무것도 제외하지 않습니다.
 
 ### onAttempt
@@ -371,10 +394,10 @@ await LaunchKit.map({ directions: { destination: 'Seoul Station', origin: [37.56
 
 - 폴백은 `fallback` 옵션(URL 또는 함수)이고, 없으면 Google Maps URL입니다.
 - `directions`, `coordinate`, `query`를 함께 지정하면 `directions`, `coordinate` 순으로 우선합니다.
-- `label`은 iOS, macOS, Windows에서 `coordinate` 핀의 이름이 됩니다. 안드로이드는 `label`을 생략합니다.
+- `label`은 iOS와 macOS에서 `coordinate` 핀의 이름이 됩니다. Windows에는 검색어로 전달됩니다. 안드로이드는 `label`을 생략합니다.
 - `zoom`은 OS의 지도 URL에 적용됩니다. Google Maps URL에는 확대 수준이 없습니다.
 - 안드로이드에서 경로는 폴백만 엽니다.
-- Windows에서는 `bingmaps:`가 대부분 실패하고 폴백이 열립니다.
+- Windows 지도 앱은 지원이 종료되었습니다. 앱이 없으면 폴백을 엽니다.
 - `onAttempt`는 `app()`과 같이 동작합니다.
 
 ## 파일 선택기
@@ -429,9 +452,10 @@ if (LaunchKit.utils.canOpenSetting) {
 | `Accounts` | `SYNC_SETTINGS` | `emailandaccounts` | `com.apple.Internet-Accounts-Settings.extension` | `com.apple.preferences.internetaccounts` |
 | `Storage` | `INTERNAL_STORAGE_SETTINGS` | `storagesense` | `com.apple.settings.Storage` | (콜론 뒤 없음) |
 
-- 안드로이드는 해당 화면, 일반 설정 순으로 시도합니다. 화면에 필요한 버전(접근성: Android 2.0, 배터리: 5.1, 계정·저장공간: 1.5)보다 낮으면 일반 설정을 엽니다.
+- 안드로이드는 해당 화면, 일반 설정 순으로 시도합니다. 화면에 필요한 버전(접근성: Android 2.0, 배터리: 5.1, 계정·저장공간: 1.5)보다 낮으면 일반 설정만 시도합니다.
+- 순정 안드로이드는 Android 13의 2023년 3월 빌드부터 브라우저에서 설정을 열 수 있습니다. 그 전에는 `canOpenSetting`이 `true`여도 `setting()`이 거부됩니다.
 - URL마다 750 ms를 기다립니다. `canOpenSetting`이 `false`인 환경, `SettingType`에 없는 값, 어떤 URL도 열리지 않을 때 `Error`로 거부됩니다.
-- Safari와 Firefox는 macOS 10.15 이상을 모두 10.15로 표시합니다. 마지막 열의 URL을 사용합니다.
+- Safari와 Firefox, http 페이지의 Chromium 브라우저는 macOS 10.15 이상을 모두 10.15로 표시합니다. 마지막 열의 URL을 사용합니다.
 
 ## 인앱 브라우저 탈출
 
@@ -451,12 +475,12 @@ await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
 | `kakaotalk` | 카카오톡(안드로이드, iOS) | `kakaotalk://web/openExternal?url=<URL>` | `true` |
 | `line` | LINE(안드로이드, iOS) | `openExternalBrowser=1`을 추가한 URL | `false` |
 | `intent` | `canOpenIntent`가 `true`인 기타 안드로이드 웹뷰 | Chrome용 `intent://`(`package=com.android.chrome`) | `true` |
-| `x-safari` | iOS 15, iOS 17 이상의 기타 iOS 웹뷰(Facebook, Instagram, Threads 제외) | `x-safari-<URL>` | `true` |
+| `x-safari` | iOS 15, iOS 17 이상의 기타 iOS 웹뷰(Facebook, Instagram, Threads, WeChat, Weibo 제외) | `x-safari-<URL>` | `true` |
 
 - `verified: false`는 탈출을 실행했지만 결과를 확인할 수 없다는 뜻입니다. LINE 경로는 같은 페이지에서 URL을 엽니다. 떠난 경우와 남은 경우를 구분할 수 없습니다.
-- `x-safari-`는 문서화되지 않은 스킴입니다. 기본 브라우저와 관계없이 항상 Safari를 엽니다. iOS 16은 `x-safari-`를 무시합니다.
-- `intent://`에는 `S.browser_fallback_url`이 없습니다. 열 수 없으면 페이지에 머무르고 `escape-failed`로 거부됩니다. `escape-failed`면 현재 페이지에서 앱을 엽니다.
-- http(s) URL만 다시 엽니다. 웹뷰 밖과 경로가 없는 환경(`intent://`를 차단하는 안드로이드 인앱 브라우저, iOS 16, 데스크톱)에서는 거부됩니다. 버튼은 `utils.canEscapeWebview`가 `true`일 때만 표시합니다.
+- `x-safari-`는 문서화되지 않은 스킴입니다. 기본 브라우저와 관계없이 항상 Safari를 엽니다. iOS 15와 16에서는 동작하지 않는다는 보고가 있습니다. iOS 15에서는 시도하고 iOS 16에서는 시도하지 않습니다.
+- `intent://`에는 `S.browser_fallback_url`이 없습니다. 열 수 없어 페이지에 머무르면 `escape-failed`로 거부됩니다. `escape-failed`면 현재 페이지에서 앱을 엽니다.
+- http(s) URL만 다시 엽니다. 웹뷰 밖과 경로가 없는 환경(`intent://`를 차단하는 안드로이드 인앱 브라우저, 카카오톡과 LINE을 제외한 iOS 16과 데스크톱)에서는 거부됩니다. 버튼은 `utils.canEscapeWebview`가 `true`일 때만 표시합니다.
 
 같은 탭에 다시 열린 페이지는 불러오는 즉시 다시 탈출하며 끝없이 반복될 수 있습니다. `cooldown`은 반복된 탈출을 거부합니다.
 
@@ -473,7 +497,7 @@ await LaunchKit.escapeWebview({ cooldown: 5000 })  // ms, 기본값 3000, 0이�
 
 ## 콘솔에서 테스트하기
 
-DevTools 콘솔에서 호출하면 포커스와 사용자 활성화가 없습니다. 시도가 실패하고 앱 전환 감지도 동작하지 않습니다. `debug`를 켜면 이동 전에 `debugger`에서 일시 중지합니다. 재개를 누르면 포커스와 사용자 활성화가 돌아오고, 호출이 탭한 것처럼 동작합니다.
+DevTools 콘솔에서 호출하면 포커스가 없어 앱 전환 감지가 동작하지 않습니다. `debug`를 켜면 이동 전에 `debugger`에서 일시 중지합니다. 재개를 누르면 포커스가 돌아옵니다. Chrome은 기본 설정에서 콘솔 명령을 사용자 동작으로 처리합니다. 그렇지 않은 브라우저에서는 사용자 활성화도 없습니다.
 
 ```js
 LaunchKit.debug = true
@@ -490,7 +514,7 @@ await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
 - 메서드는 클릭이나 탭 핸들러(사용자 제스처) 안에서 호출합니다. 핸들러 밖에서도 `app()`은 모든 후보를 시도합니다.
 - 이행된 경로는 페이지가 떠난 것으로 판정되었다는 뜻입니다. 앱이 열렸다는 보장은 아닙니다.
 - 현재 페이지와 같은 도메인의 유니버설 링크는 앱이 아닌 브라우저에서 열립니다.
-- 안드로이드의 데스크톱 사이트에서는 라이브러리를 불러올 때 `blob:` URL로 `SharedWorker`를 시작합니다. CSP가 있는 페이지에는 `worker-src blob:`이 필요합니다. 없으면 브라우저가 위반을 기록하고, 모든 메서드는 정상 동작합니다.
+- 안드로이드의 데스크톱 사이트(Chrome 148, Samsung Internet 31, Firefox 33 이상)에서는 라이브러리를 불러올 때 `blob:` URL로 `SharedWorker`를 시작합니다. CSP가 있는 페이지에는 `worker-src blob:`이 필요합니다. 없으면 브라우저가 위반을 기록하고, 모든 메서드는 정상 동작합니다.
 
 ## 브라우저 지원
 
@@ -501,13 +525,14 @@ await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
 | OS 감지 실패, Linux(ChromeOS, Tizen, webOS 등) | `app()`은 `unsupported-os`로 거부 · `map()`은 폴백만 시도 · `setting()`은 거부 · `tel:`, `sms:`, `mailto:`는 열림 |
 | iOS 9 미만 | 유니버설 링크 없음 |
 | iOS | 설정 화면 없음 |
-| 안드로이드 Firefox 41 미만, 59–68.10, 80–81, 96–106 · Opera 14 미만 · Samsung Internet 17.0.1.69 이상 17.0.7.34 미만 | `intent://` 없음 |
+| 안드로이드 Firefox 41 미만, 59–68, 80–81, 96–106 · Opera 14 미만 | `intent://` 없음 |
 | 안드로이드 WeChat, QQ, Qzone, Baidu | `intent://`, 스킴, `market://` 없음 |
-| 안드로이드 Facebook, Instagram, TikTok, `ultralite app_version/`이 포함된 사용자 에이전트 | `intent://` 없음 |
+| 안드로이드 Facebook, Messenger, Instagram, TikTok, `ultralite app_version/`이 포함된 사용자 에이전트 | `intent://` 없음 |
 | iOS WeChat | 스킴, `itms-apps://` 없음 · 유니버설 링크는 WeChat 7.0.5부터 |
 | iOS QQ, QQBrowser, UC Browser, Qzone | 유니버설 링크 없음 |
 | 웨이보 | `intent://` 없음 · `assumeAllowedInApp: true` 없이는 스킴, 유니버설 링크, 네이티브 스토어 없음 |
 | Windows 10 미만, macOS 10.10 미만 | 설정 화면 없음 |
+| 순정 안드로이드(Android 13의 2023년 3월 빌드 전) | 설정 화면 없음(`canOpenSetting`은 `true`) |
 
 | 기능 | 지원 버전 | 없을 때 |
 | --- | --- | --- |
@@ -515,7 +540,7 @@ await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
 | `fetch` | Chrome 42+, Edge 14+, Firefox 39+, Safari 10.1+ · IE 없음 | `utils.getTrackId` / `getProductId`는 `XMLHttpRequest` 사용 |
 | 교차 출처 `XMLHttpRequest` | IE 10+, Chrome 4+, Firefox 3.5+, Safari 4+ | `utils.getTrackId` / `getProductId`는 https 페이지에서만 `XDomainRequest` 사용 · `app()`은 ID를 조회하지 않음: `trackId` / `productId`를 지정하거나 `utils.*`를 먼저 호출 |
 | `navigator.userActivation` | Chrome 72+, Firefox 120+, Safari 16.4+ | `userActivation`은 `'unknown'` · 탈출 쿨다운은 `line` 경로에서만 거부 |
-| `navigator.getInstalledRelatedApps` | Chrome for Android 84+ | `detectInstalled`는 호출하지 않음 |
+| `navigator.getInstalledRelatedApps` | Chrome for Android 80+ | `detectInstalled`는 호출하지 않음 |
 | `showOpenFilePicker` / `showDirectoryPicker` | Chrome·Edge 86+, Chrome for Android 132+ · Firefox, Safari 없음 | 숨긴 `<input type="file">` |
 | 입력란의 `cancel` 이벤트 | Chrome 113+, Firefox 91+, Safari 16.4+ | 페이지가 포커스를 되찾고 1초 뒤, 또는 다음 클릭 때 취소로 이행 |
 | `Intl.Locale` | Chrome 74+, Firefox 75+, Safari 14+ · IE 없음 | 추정 지역은 web-locale-kit 내장 표에서 조회 |

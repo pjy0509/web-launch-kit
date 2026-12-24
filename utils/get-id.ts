@@ -53,7 +53,13 @@ const idCache: IdCache = (function (): IdCache {
             supportsLocalStorage = true;
         }
     } catch (_: unknown) {
-        // Safari Private Mode / Storage Disabled / Quota Exceeded
+        // Browser:     Safari and the Android Browser, in a private window
+        // Version:     Safari < 11 (iOS < 11.0); no version is named for the Android Browser
+        // Bug:         `localStorage` exists, but `setItem` throws.
+        // Rationale:   From Safari 11 WebKit keeps it in memory instead. By the HTML standard `setItem` also throws where storage is switched off or full, and reading `localStorage` where the page may not use it.
+        // Sources:     https://bugs.webkit.org/show_bug.cgi?id=157010
+        //              https://raw.githubusercontent.com/Fyrd/caniuse/main/features-json/namevalue-storage.json
+        //              https://html.spec.whatwg.org/multipage/webstorage.html
         supportsLocalStorage = false;
     }
 
@@ -93,6 +99,11 @@ const idCache: IdCache = (function (): IdCache {
         }
     }
 
+    // Browser:     Internet Explorer, Chrome, Firefox and Safari before `Map`
+    // Version:     IE ≤ 10, Chrome < 38, Firefox < 13, Safari < 8
+    // Bug:         There is no `Map`, so the ids are kept in a plain object.
+    // Rationale:   First versions with `Map` by MDN.
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/javascript/builtins/Map.json
     if (typeof GLOBAL.Map !== 'undefined') {
         const cache: MapLike<string, string | undefined> = new GLOBAL.Map<string, string | undefined>();
 
@@ -161,19 +172,25 @@ function isNotANumber(value: number): boolean {
 }
 
 function getNow(): number {
+    // Browser:     Internet Explorer
+    // Version:     v ≤ 8
+    // Bug:         There is no `Date.now`.
+    // Rationale:   MDN has it from IE 9. Below the kit's own floor: IE 8 cannot parse the getters in the bundle.
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/javascript/builtins/Date.json
+    //              https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/javascript/functions.json
     if (typeof Date.now !== 'undefined') return Date.now();
     return (new Date).getTime();
 }
 
 function parseJSON<T>(text: string): T | undefined {
     try {
-        return JSON.parse(text) as T;
+        return JSON.parse(text);
     } catch (_: unknown) {
         return undefined;
     }
 }
 
-// A new XMLHttpRequest that can reach another origin (IE 10+), else `undefined`.
+// A new XMLHttpRequest that can reach another origin, else `undefined`.
 function createCrossOriginXHR(): XMLHttpRequest | undefined {
     const XHR: typeof XMLHttpRequest | undefined = GLOBAL.XMLHttpRequest;
 
@@ -182,13 +199,18 @@ function createCrossOriginXHR(): XMLHttpRequest | undefined {
     try {
         const xhr: XMLHttpRequest = new XHR();
 
+        // Browser:     Internet Explorer
+        // Version:     v ≤ 9
+        // Bug:         `XMLHttpRequest` exists, but cannot reach another origin.
+        // Rationale:   IE 10 brought CORS to it, together with `withCredentials`, which Microsoft gives as the test.
+        // Sources:     https://learn.microsoft.com/en-us/archive/blogs/ie/cors-for-xhr-in-ie10
         return 'withCredentials' in xhr ? xhr : undefined;
     } catch (_: unknown) {
         return undefined;
     }
 }
 
-// Blocking on purpose: `app()` looks an id up inside the gesture, where an `await` would lose it.
+// Blocking on purpose: `app()` looks an id up inside the gesture, which a slow answer behind an `await` would outlive.
 function requestSync<T>(xhr: XMLHttpRequest, url: string): T | undefined {
     try {
         xhr.open('GET', url, false);
@@ -201,13 +223,17 @@ function requestSync<T>(xhr: XMLHttpRequest, url: string): T | undefined {
     return undefined;
 }
 
-// `fetch`, else a cross-origin XMLHttpRequest (IE 10+), else XDomainRequest (IE 8–9, which
-// reaches an https endpoint only from an https page). Never rejects.
+// `fetch`, else a cross-origin XMLHttpRequest, else XDomainRequest. Never rejects.
 function requestAsync<T>(url: string): Promise<T | undefined> {
+    // Browser:     Internet Explorer; Chrome, Edge, Firefox and Safari before `fetch`
+    // Version:     IE (all), Chrome < 42, Edge < 14, Firefox < 39, Safari < 10.1 (iOS < 10.3)
+    // Bug:         There is no `fetch`, so XMLHttpRequest or XDomainRequest asks instead.
+    // Rationale:   First versions with `fetch` by MDN; IE never had it.
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/api/_globals/fetch.json
     if (typeof GLOBAL.fetch === 'function') {
         return GLOBAL.fetch(url)
             .then(function (response: Response): Promise<T> | undefined {
-                return response.ok ? response.json() as Promise<T> : undefined;
+                return response.ok ? response.json() : undefined;
             })
             .catch(function (_: unknown): undefined {
                 return undefined;
@@ -230,6 +256,11 @@ function requestAsync<T>(url: string): Promise<T | undefined> {
                 return;
             }
 
+            // Browser:     Internet Explorer
+            // Version:     8 ≤ v ≤ 9
+            // Bug:         Only `XDomainRequest` reaches another origin, and only one with the scheme of the page: an http page cannot ask the https endpoints.
+            // Rationale:   Microsoft lists these limits. IE 10 and later take the XMLHttpRequest above.
+            // Sources:     https://learn.microsoft.com/en-us/archive/blogs/ieinternals/xdomainrequest-restrictions-limitations-and-workarounds
             const XDR: XDomainRequestConstructor | undefined = GLOBAL.XDomainRequest;
 
             if (typeof XDR !== 'undefined') {
@@ -241,6 +272,11 @@ function requestAsync<T>(url: string): Promise<T | undefined> {
                 xdr.onerror = xdr.ontimeout = function (): void {
                     resolve(undefined);
                 };
+                // Browser:     Internet Explorer
+                // Version:     8 ≤ v ≤ 9
+                // Bug:         Without an `onprogress` handler a request can be aborted after its answer has come, and no handler is called.
+                // Rationale:   Reported for IE 9 alone, on Microsoft's forum in 2011-03, and confirmed by others there; no word from Microsoft. The same requests worked in IE 8, which gets the handler too, as no version is read here.
+                // Sources:     https://web.archive.org/web/20130122083436/http://social.msdn.microsoft.com/Forums/en-US/iewebdevelopment/thread/30ef3add-767c-4436-b8a9-f1ca19b4812e
                 xdr.onprogress = function (): void {
                 };
                 xdr.open('GET', url);
@@ -259,7 +295,7 @@ function requestAsync<T>(url: string): Promise<T | undefined> {
  * Resolves the [languages, market] pair for the Microsoft display-catalog lookup.
  *
  * `language` falls back to the detected `LocaleKit.language`, then `en-US`. The market is
- * {@link resolveRegion} of `country` and that language, else `US`, the catalog's own default.
+ * {@link resolveRegion} of `country` and that language, else `US`: the catalog refuses a request without a market.
  */
 function resolveMarket(language?: string, country?: string): [string, string] {
     let locale: string | undefined = language;
@@ -307,8 +343,8 @@ function parseGetTrackIdResponse(response: IOSAndMacOSLookupAppInfo | undefined)
  * Lookups that gave no id, kept in memory only so the blocking lookup inside `app()`
  * is not repeated on every call. A reload asks again.
  *
- * `MISSES`: the store answered that it has no such app. `FAILURES`: no answer (offline,
- * an error status), kept briefly and only against the blocking lookup.
+ * `MISSES`: the store answered that it has no such app. `FAILURES`: no usable answer (offline,
+ * an error status, unreadable JSON), kept briefly and only against the blocking lookup.
  */
 const MISSES: Record<string, number> = Object.create(null);
 const FAILURES: Record<string, number> = Object.create(null);
@@ -347,9 +383,14 @@ function lookupSync<R>(mode: string, query: string, url: string, parse: (respons
     if (typeof cached !== 'undefined') return cached;
     if (isKept(MISSES, mode, query) || isKept(FAILURES, mode, query)) return undefined;
 
-    // IE 9: nothing is asked and no miss kept, so `utils.*` can still find the id by XDomainRequest.
     const xhr: XMLHttpRequest | undefined = createCrossOriginXHR();
 
+    // Browser:     Internet Explorer
+    // Version:     v ≤ 9
+    // Bug:         There is no blocking request to another origin: XMLHttpRequest cannot reach one, and XDomainRequest cannot block.
+    // Rationale:   CORS on XMLHttpRequest begins with IE 10. No miss is kept, so `utils.*` can still find the id by XDomainRequest.
+    // Sources:     https://learn.microsoft.com/en-us/archive/blogs/ieinternals/xdomainrequest-restrictions-limitations-and-workarounds
+    //              https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/cc288116(v=vs.85)
     if (typeof xhr === 'undefined') return undefined;
 
     return remember<R>(mode, query, requestSync<R>(xhr, url), parse);

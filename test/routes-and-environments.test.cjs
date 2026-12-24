@@ -37,7 +37,15 @@ function load(ua, options = {}) {
         };
         element.click = press;
         element.dispatchEvent = press;
-        if (tag === 'input') { element.oncancel = null; inputs.push(element); }
+        if (tag === 'input') {
+            // As in Firefox 91-116, where only listeners hear the event: `oncancel` is never called here.
+            const heard = {};
+            element.oncancel = null;
+            element.addEventListener = (type, fn) => { (heard[type] = heard[type] || []).push(fn); };
+            element.removeEventListener = (type, fn) => { heard[type] = (heard[type] || []).filter((one) => one !== fn); };
+            element.emit = (type) => (heard[type] || []).slice().forEach((fn) => fn({type, target: element}));
+            inputs.push(element);
+        }
         return element;
     }
 
@@ -218,7 +226,7 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
         const picked = env.kit.filepicker({accept: 'image/*'});
         env.emit('focus');
         const returned = await settle(picked, 150);
-        if (byEvent && env.inputs[0].oncancel) env.inputs[0].oncancel();
+        if (byEvent) env.inputs[0].emit('cancel');
         report('picker cancel, ' + name, [returned, await settle(picked, 50)], byEvent ? ['pending', 'resolved []'] : ['resolved []', 'resolved []']);
     }
     {
@@ -294,7 +302,35 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
         const {kit, fired} = load(UA.android);
         kit.message({to: '1', body: 'ok \uD83D'}).catch(() => {});
         kit.mail({subject: '\uDE00', body: '\uD83D\uDE00'}).catch(() => {});
-        report('half an emoji', [fired[0], fired[2]], ['sms:1?body=ok%20%EF%BF%BD', 'mailto:?subject=%EF%BF%BD&body=%F0%9F%98%80']);
+        report('half an emoji', fired, ['sms:1?body=ok%20%EF%BF%BD', 'mailto:?subject=%EF%BF%BD&body=%F0%9F%98%80']);
+    }
+
+    // The same URL in a hidden iframe: never in Blink on Android, where it closes the
+    // "Leave Incognito mode?" prompt and opens the app twice from a WebView.
+    {
+        const chrome = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36';
+        const cases = [
+            ['Chrome 133', chrome, false],
+            ['Chrome 28 (first with Blink)', 'Mozilla/5.0 (Linux; Android 4.2.2; Nexus 4 Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/28.0.1500.64 Mobile Safari/537.36', false],
+            ['Chrome 27 (WebKit)', 'Mozilla/5.0 (Linux; Android 4.2.2; Nexus 4 Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/27.0.1453.90 Mobile Safari/537.36', true],
+            ['Samsung Internet', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/28.0 Chrome/130.0.0.0 Mobile Safari/537.36', false],
+            ['Android WebView', 'Mozilla/5.0 (Linux; Android 14; Pixel 2 Build/UE1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/133.0.0.0 Mobile Safari/537.36', false],
+            ['Firefox for Android', 'Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0', true],
+            ['Android 4.1 browser', 'Mozilla/5.0 (Linux; U; Android 4.1.2; en-us; GT-I9300 Build/JZO54K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30', true],
+            ['iOS Safari', UA.ios, true],
+            ['Windows', UA.windows, true],
+        ];
+
+        for (const [name, ua, nudged] of cases) {
+            const {kit, fired} = load(ua);
+            const app = {scheme: 'kitcheck://x'};
+            kit.app({android: Object.assign({allowIntent: false}, app), ios: app, windows: app}).catch(() => {});
+            report('nudge iframe: ' + name, fired, nudged ? ['kitcheck://x', 'iframe kitcheck://x'] : ['kitcheck://x']);
+        }
+
+        const {kit, fired} = load(chrome);
+        kit.app({android: {scheme: 'kitcheck://x', packageName: 'com.example.kitcheck'}}).catch(() => {});
+        report('nudge iframe: intent', fired.length, 1);
     }
 
     // Google Maps' search URL has no zoom.

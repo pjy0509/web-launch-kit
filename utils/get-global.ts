@@ -22,7 +22,7 @@ export interface MapLikeConstructor {
     new<K, V>(): MapLike<K, V>;
 }
 
-// IE 8–9's cross-origin request object; IE 10 moved CORS onto XMLHttpRequest.
+// Needed in Internet Explorer 8 and 9 only: see requestAsync in get-id.ts.
 export interface XDomainRequestLike {
     onload: (() => void) | null;
     onerror: (() => void) | null;
@@ -48,8 +48,25 @@ export interface DocumentLike extends Document {
     msHidden?: boolean;
 }
 
+// Not in the DOM types: `navigator.webkitTemporaryStorage` of Chromium.
+export interface TemporaryStorageLike {
+    queryUsageAndQuota(success: (usage: number, quota: number) => void, error: () => void): void;
+}
+
+// Not in the DOM types: an entry of `navigator.getInstalledRelatedApps()`.
+export interface RelatedApplicationLike {
+    platform?: string;
+    id?: string;
+}
+
+export interface NavigatorLike extends Navigator {
+    webkitTemporaryStorage?: TemporaryStorageLike;
+
+    getInstalledRelatedApps?(): Promise<RelatedApplicationLike[]>;
+}
+
 export interface GlobalLike {
-    navigator?: Navigator;
+    navigator?: NavigatorLike;
     document?: DocumentLike;
     window?: WindowProxy;
     top?: WindowProxy | null;
@@ -67,6 +84,11 @@ export interface GlobalLike {
 }
 
 export function getGlobal(): GlobalLike {
+    // Browser:     Internet Explorer; Chrome, Edge, Firefox, Safari and Node before `globalThis`
+    // Version:     IE (all), Chrome < 71, Edge < 79, Firefox < 65, Safari < 12.1 (iOS < 12.2), Node < 12
+    // Bug:         There is no `globalThis`, so `self`, `window` or Node's `global` is taken.
+    // Rationale:   First versions with `globalThis` by MDN; IE never had it.
+    // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/javascript/builtins/globals.json
     if (typeof globalThis !== 'undefined') return globalThis as unknown as GlobalLike;
     if (typeof self !== 'undefined') return self as unknown as GlobalLike;
     if (typeof window !== 'undefined') return window as unknown as GlobalLike;
