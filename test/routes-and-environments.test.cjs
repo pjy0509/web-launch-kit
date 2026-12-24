@@ -213,6 +213,25 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
         const sms = ipad.kit.message({to: '1', body: 'a'});
         report('iPad web view', [ipad.kit.utils.canOpenUniversal, ipad.kit.utils.canEscapeWebview, attempts[0].by, ipad.fired[ipad.fired.length - 2]], [true, true, 'universal', 'sms:1&body=a']);
         await settle(sms, 300);
+
+        // Safari registers `x-safari-https` from iOS 17.3 on, and never `x-safari-http`.
+        const webview = (version) => IOS(version, 'Mobile/15E148');
+        const IOS_REFUSED = [false, 'rejected no-escape-route', []];
+        for (const [version, opens] of [['15.5', false], ['16.5', false], ['17.0', false], ['17.2', false], ['17.2.1', false], ['17.3', true], ['17.3.1', true], ['18.0', true], ['26.2', true]]) {
+            const {kit, fired} = load(webview(version));
+            const can = kit.utils.canEscapeWebview;
+            const settled = await settle(kit.escapeWebview(), 500);
+            report('iOS ' + version + ' web view', [can, settled, fired.slice(0, 1)], opens ? [true, 'rejected escape-failed', ['x-safari-https://example.com/page']] : IOS_REFUSED);
+        }
+        for (const [name, href, url, expected] of [
+            ['http page', 'http://example.com/page', undefined, IOS_REFUSED],
+            ['http page, https url', 'http://example.com/page', 'https://a.com/', [false, 'rejected escape-failed', ['x-safari-https://a.com/']]],
+            ['https page, http url', undefined, 'http://a.com/', [true, 'rejected no-escape-route', []]],
+        ]) {
+            const {kit, fired} = load(webview('18.0'), {href});
+            report('iOS 18 web view, ' + name, [kit.utils.canEscapeWebview, await settle(kit.escapeWebview(url ? {url} : {}), 500), fired.slice(0, 1)], expected);
+        }
+        report('iOS 16 LINE, http page', await (async () => { const {kit} = load(IOS('16.5', 'Mobile/15E148 Safari Line/14.8.0'), {href: 'http://example.com/page'}); return [kit.utils.canEscapeWebview, (await kit.escapeWebview()).route]; })(), [true, 'line']);
         report('iOS 7 SMS body', await (async () => { const {kit, fired} = load(IOS('7.1', 'Version/7.0 Mobile/11D167 Safari/9537.53')); kit.message({to: '1', body: 'a'}).catch(() => {}); return fired[0]; })(), 'sms:1;body=a');
     }
 
@@ -281,9 +300,97 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
         ]) report('macOS ' + version + ' ' + type, first(MACOS(version), type), expected);
         report('Windows display', first(UA.windows, 'display'), 'ms-settings:display');
         report('Android battery', first(UA.android, 'battery'), 'intent:#Intent;action=android.settings.BATTERY_SAVER_SETTINGS;end');
-        for (const type of ['wifi', 'toString']) {
+        const SETTINGS = (action) => 'intent:#Intent;action=android.settings.' + action + ';end';
+        const all = async (ua, type) => { const {kit, fired} = load(ua); return [await settle(kit.setting(type), 600), fired]; };
+        report('Android general', await all(UA.android, 'general'), ['rejected Error', [SETTINGS('SETTINGS')]]);
+        report('Android accounts', await all(UA.android, 'accounts'), ['rejected Error', [SETTINGS('SYNC_SETTINGS'), SETTINGS('SETTINGS')]]);
+        report('Android storage', await all(UA.android, 'storage'), ['rejected Error', [SETTINGS('INTERNAL_STORAGE_SETTINGS'), SETTINGS('SETTINGS'), SETTINGS('DEVICE_INFO_SETTINGS')]]);
+        // As the user agent names version and model, then as the Client Hints do: Chrome writes "Android 10; K" on every phone.
+        const phone = (os) => 'Mozilla/5.0 (Linux; Android ' + os + ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36';
+        const hints = (platformVersion, model) => ({navigator: {userAgentData: {getHighEntropyValues: () => Promise.resolve({platform: 'Android', platformVersion, mobile: true, brands: [], model})}}});
+        const REDUCED = phone('10; K');
+        // "Desktop site": the page's user agent is a desktop's, a shared worker still has the browser's own.
+        const desktopSite = (original) => ({globals: {orientation: 0, Blob: function () {}, URL: {createObjectURL: () => 'blob:x', revokeObjectURL() {}}, SharedWorker: function () { const port = this.port = {}; setTimeout(() => port.onmessage({data: {userAgent: original}}), 1); }}});
+        const FIREFOX_DESKTOP_SITE = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0';
+        const FIREFOX = (version) => 'Mozilla/5.0 (Android ' + version + '; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0';
+        for (const [name, ua, options, expected] of [
+            ['Android 9', phone('9; Pixel 2'), {}, [false, false]], ['Android 10 with a model', phone('10; SM-G981B'), {}, [false, false]], ['Android 12 Pixel', phone('12; Pixel 6'), {}, [false, false]],
+            ['Android 13 Galaxy', phone('13; SM-S911B'), {}, [false, false]], ['Android 13 Pixel', phone('13; Pixel 7'), {}, [true, true]], ['Android 13 Pixel 4a (5G)', phone('13; Pixel 4a (5G)'), {}, [true, true]],
+            ['Android 13 Pixel 4', phone('13; Pixel 4'), {}, [false, false]], ['Android 13 Pixel 4 XL', phone('13; Pixel 4 XL'), {}, [false, false]],
+            ['Android 13 Pixel web view', phone('13; Pixel 7 Build/TQ2A.230305.008; wv'), {}, [true, true]], ['Android 13 Galaxy web view', phone('13; SM-S911B Build/TP1A.220624.014; wv'), {}, [false, false]],
+            ['Android 14', phone('14; Pixel 8'), {}, [true, true]], ['Android 17', phone('17; Pixel 11'), {}, [true, true]],
+            ['Firefox on Android 10', FIREFOX(10), {}, [false, false]], ['Firefox on Android 13', FIREFOX(13), {}, [false, false]], ['Firefox on Android 14', FIREFOX(14), {}, [true, true]],
+            ['Firefox "Desktop site" on Android 10', FIREFOX_DESKTOP_SITE, desktopSite(FIREFOX(10)), [true, false]], ['Firefox "Desktop site" on Android 14', FIREFOX_DESKTOP_SITE, desktopSite(FIREFOX(14)), [true, true]],
+            ['Android 13 Pixel, a language before the model', phone('13; en-US; Pixel 7 Build/TQ2A.230305.008'), {}, [true, true]], ['Android 13 Galaxy, a language before the model', phone('13; en; SM-S911B Build/TP1A.220624.014'), {}, [false, false]],
+            ['"Android 10; K" without hints', REDUCED, {}, [true, true]], ['"Android 10; K; wv" without hints', phone('10; K; wv'), {}, [true, true]],
+            ['"Android 10; KFTRWI", a Fire tablet', phone('10; KFTRWI'), {}, [false, false]],
+            ['hints: 10', REDUCED, hints('10.0.0', 'SM-G981B'), [true, false]], ['hints: 13, Galaxy', REDUCED, hints('13.0.0', 'SM-S911B'), [true, false]], ['hints: 13, no model', REDUCED, hints('13.0.0', ''), [true, false]],
+            ['hints: 13, Pixel 7', REDUCED, hints('13.0.0', 'Pixel 7'), [true, true]], ['hints: 13, Pixel 4', REDUCED, hints('13.0.0', 'Pixel 4'), [true, false]], ['hints: 13, Pixel 4a', REDUCED, hints('13.0.0', 'Pixel 4a'), [true, true]],
+            ['hints: 14', REDUCED, hints('14.0.0', 'CPH2585'), [true, true]], ['hints: 17', REDUCED, hints('17.0.0', 'Pixel 11'), [true, true]],
+        ]) {
+            const {kit} = load(ua, options);
+            const before = kit.utils.canOpenSetting('network');
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            report('canOpenSetting, ' + name, [before, kit.utils.canOpenSetting('network')], expected);
+        }
+        report('Android 13 fires nothing', await all(phone('13; SM-S911B'), 'network'), ['rejected Error', []]);
+
+        // Phones whose maker closes a screen to browsers: one address, the one that opens, or none.
+        const actions = async (kit, fired, type) => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            await settle(kit.setting(type), 600);
+            return fired.map((url) => /settings\.(\w+);/.exec(url)[1]).join(' ');
+        };
+        const on = (version, model, type) => { const {kit, fired} = load(REDUCED, hints(version, model)); return actions(kit, fired, type); };
+        const PANES = 'INTERNAL_STORAGE_SETTINGS SETTINGS DEVICE_INFO_SETTINGS';
+        for (const [version, model, type, expected] of [
+            ['14.0.0', 'CPH2585', 'storage', 'DEVICE_INFO_SETTINGS'], ['16.0.0', 'CPH2767', 'storage', 'DEVICE_INFO_SETTINGS'], ['14.0.0', 'RMX3867', 'storage', 'DEVICE_INFO_SETTINGS'], ['17.0.0', 'CPH2999', 'storage', PANES],
+            ['16.0.0', 'V2545', 'storage', ''], ['15.0.0', 'V2437', 'storage', PANES], ['17.0.0', 'V2700', 'storage', PANES], ['16.0.0', 'V20401', 'storage', PANES],
+            ['14.0.0', '2312DRA50I', 'accounts', ''], ['16.0.0', '25098RA98I', 'accounts', ''], ['17.0.0', '27000RA00G', 'accounts', 'SYNC_SETTINGS SETTINGS'],
+            ['14.0.0', '2211133G', 'accounts', ''], ['14.0.0', '22071212AG', 'accounts', ''], ['14.0.0', 'M2011K2G', 'accounts', ''], ['14.0.0', '2014', 'accounts', 'SYNC_SETTINGS SETTINGS'], ['14.0.0', 'm2467', 'accounts', 'SYNC_SETTINGS SETTINGS'],
+             ['14.0.0', 'SM-S921B', 'accounts', 'SYNC_SETTINGS SETTINGS'],
+            ['14.0.0', 'SM-S921B', 'storage', PANES], ['14.0.0', '', 'storage', PANES], ['14.0.0', 'CPH2585', 'general', ''], ['16.0.0', 'RMX5107', 'general', ''], ['17.0.0', 'CPH2999', 'general', 'SETTINGS'], ['15.0.0', 'V2437', 'general', ''], ['16.0.0', 'V2545', 'general', 'SETTINGS'],
+            ['15.0.0', 'CPH2721', 'storage', 'DEVICE_INFO_SETTINGS'], ['16.0.0', 'RMX5107', 'storage', 'DEVICE_INFO_SETTINGS'], ['15.0.0', '24090RA29I', 'accounts', ''],
+            // The battery screen closes at once on Oppo and Realme with 14, not on OnePlus, which has models in CPH too.
+            ['14.0.0', 'CPH2505', 'battery', 'IGNORE_BATTERY_OPTIMIZATION_SETTINGS'], ['14.0.0', 'RMX3867', 'battery', 'IGNORE_BATTERY_OPTIMIZATION_SETTINGS'], ['14.0.0', 'CPH2585', 'battery', 'BATTERY_SAVER_SETTINGS SETTINGS'],
+            ['14.0.0', 'CPH2807', 'battery', 'BATTERY_SAVER_SETTINGS SETTINGS'], ['15.0.0', 'CPH2721', 'battery', 'BATTERY_SAVER_SETTINGS SETTINGS'], ['14.0.0', '', 'battery', 'BATTERY_SAVER_SETTINGS SETTINGS'],
+            ['16.0.0', 'V2545', 'language', ''], ['15.0.0', 'V2437', 'language', 'LOCALE_SETTINGS SETTINGS'], ['17.0.0', 'V2700', 'language', 'LOCALE_SETTINGS SETTINGS'], ['16.0.0', 'V2545', 'battery', 'BATTERY_SAVER_SETTINGS SETTINGS'],
+        ]) report('Android ' + version + ' ' + (model || 'no model') + ' ' + type, await on(version, model, type), expected);
+        // The makers' own browsers write a language before the model, or the phone's name in its place.
+        for (const [name, os, type, expected] of [
+            ['HeyTapBrowser, a Redmi', '; U; Android 14; es-es; 2409BRN2CY Build/UP1A.231005.007', 'accounts', ''], ['HeyTapBrowser, an Oppo', '; U; Android 14; en-us; CPH2505 Build/UP1A.231005.007', 'battery', 'IGNORE_BATTERY_OPTIMIZATION_SETTINGS'],
+            ['Mi Browser', '; Android 16; Xiaomi 13T Pro Build/BP2A.250605.031.A3', 'accounts', ''], ['Mi Browser, a Redmi', '; Android 16; Redmi 14C Build/BP2A.250605.031.A3', 'accounts', ''],
+        ]) {
+            const {kit, fired} = load('Mozilla/5.0 (Linux' + os + ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.7049.79 Mobile Safari/537.36');
+            report(name + ' ' + type, await actions(kit, fired, type), expected);
+        }
+        for (const type of ['wifi', 'toString', undefined]) {
             const {kit, fired} = load(MACOS('13.2'));
-            report('unknown pane: ' + type, [await settle(kit.setting(type), 50), fired], ['rejected Error', []]);
+            report('unknown pane: ' + type, [kit.utils.canOpenSetting(type), await settle(kit.setting(type), 50), fired], [false, 'rejected Error', []]);
+        }
+
+        // canOpenSetting(type) for every pane, and setting(type) with it: where it is `false` nothing is fired.
+        for (const [name, ua, options, expected] of [
+            ['OnePlus 14', REDUCED, hints('14.0.0', 'CPH2585'), 'general'], ['OnePlus 16', REDUCED, hints('16.0.0', 'CPH2767'), 'general'], ['OnePlus 17', REDUCED, hints('17.0.0', 'CPH2767'), ''],
+            ['Oppo 14', REDUCED, hints('14.0.0', 'CPH2505'), 'general'], ['Realme 16', REDUCED, hints('16.0.0', 'RMX5107'), 'general'], ['Realme 17', REDUCED, hints('17.0.0', 'RMX5107'), ''],
+            ['Vivo 14', REDUCED, hints('14.0.0', 'V2318'), 'general'], ['Vivo 15', REDUCED, hints('15.0.0', 'V2437'), 'general'], ['Vivo 16', REDUCED, hints('16.0.0', 'V2545'), 'language storage'], ['Vivo 17', REDUCED, hints('17.0.0', 'V2545'), ''],
+            ['Xiaomi 14', REDUCED, hints('14.0.0', '2312DRA50I'), 'accounts'], ['Xiaomi 16', REDUCED, hints('16.0.0', '25098RA98I'), 'accounts'], ['Xiaomi 17', REDUCED, hints('17.0.0', '25098RA98I'), ''],
+            ['Pixel 14', REDUCED, hints('14.0.0', 'Pixel 8'), ''], ['Galaxy 17', REDUCED, hints('17.0.0', 'SM-S931B'), ''], ['moto 14', REDUCED, hints('14.0.0', 'motorola edge 50 fusion'), ''], ['no model, 14', REDUCED, hints('14.0.0', ''), ''],
+            ['Android 13 Galaxy', phone('13; SM-S911B'), {}, 'all'], ['Firefox on Android 14', FIREFOX(14), {}, ''], ['iOS', UA.ios, {}, 'all'], ['Windows', UA.windows, {}, ''], ['macOS 13', MACOS('13.2'), {}, ''],
+        ]) {
+            const panes = await Promise.all(Object.values(load(ua, options).kit.SettingType).map(async (type) => {
+                const {kit, fired} = load(ua, options);
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                const open = kit.utils.canOpenSetting(type);
+                const outcome = await settle(kit.setting(type), 600);
+                return {type, open, wrong: open ? fired.length === 0 : fired.length !== 0 || outcome !== 'rejected Error'};
+            }));
+            const closed = panes.filter((pane) => !pane.open).map((pane) => pane.type);
+            report('closed panes, ' + name, [closed.length === 10 ? 'all' : closed.join(' '), panes.filter((pane) => pane.wrong)], [expected, []]);
+        }
+        {
+            const {kit} = load(REDUCED, hints('16.0.0', '25098RA98I'));
+            report('accounts before the hints are in', kit.utils.canOpenSetting('accounts'), true);
         }
     }
 

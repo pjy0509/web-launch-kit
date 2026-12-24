@@ -1,6 +1,7 @@
 import packageJSON from "./package.json" with {type: 'json'};
 import PlatformKit, {Browsers, type InAppBrowsers, type OS} from 'web-platform-kit';
 import EventKit from 'web-event-kit';
+import {getAndroidModel, isOnePlusModel, isOppoModel, isPixel4Model, isPixelModel, isRealmeModel, isVivoModel, isXiaomiModel, readAndroidModel} from "./utils/android-model";
 import {createHiddenElement} from "./utils/create-hidden-element";
 import {getProductId, getProductIdAsync, getTrackId, getTrackIdAsync} from "./utils/get-id";
 import {getTopmostWindow} from "./utils/get-topmost-window";
@@ -306,15 +307,29 @@ interface LaunchKitUtils {
     get canOpenUniversal(): boolean;
 
     /**
-     * Whether {@link LaunchKitInstance.setting} can open settings on this platform.
+     * Whether {@link LaunchKitInstance.setting} can open this settings pane here.
+     *
+     * @param type - The settings pane to ask about.
+     * @returns `false` too for a missing `type` and for one that is no {@link SettingType}.
      *
      * @remarks
-     * `false` on iOS, on Android where {@link canOpenIntent} is `false`, on Windows
-     * below 10, on macOS below 10.10, on Linux (ChromeOS, Tizen, webOS and KaiOS
-     * included), and on an undetected OS. Stock Android opens no settings screen from a
-     * browser before the 2023-03 build of 13, though this is `true` there.
+     * No pane opens on iOS, on Android where {@link canOpenIntent} is `false`, below 13 and on 13
+     * but for a Pixel other than 4 and 4 XL whose browser tells the model (Firefox does not),
+     * on Windows below 10, on macOS below 10.10, on Linux (ChromeOS, Tizen, webOS and KaiOS
+     * included), and on an undetected OS.
+     *
+     * Some phone makers close a pane to browsers: `General` on OnePlus, Oppo and Realme
+     * (Android 14 to 16) and on Vivo (14, 15), `Storage` and `Language` on Vivo (16), `Accounts`
+     * on Xiaomi (14 to 16). For two more the kit opens another screen, and this is `true`:
+     * "About device" for `Storage` on OnePlus, Oppo and Realme (14 to 16), "Battery
+     * optimization" for `Battery` on Oppo and Realme (14).
+     *
+     * Chrome from 110 and most browsers built on it tell the Android version and the model a
+     * moment after the page has loaded, so call it when the user taps. Until then, and for good
+     * on a plain http page, this is `true` for every pane. Firefox never tells the model, nor
+     * does Chrome in "Desktop site": a pane closed by the maker is `true` there.
      */
-    get canOpenSetting(): boolean;
+    canOpenSetting(type: SettingType): boolean;
 
     /**
      * Whether {@link LaunchKitInstance.escapeWebview} has an escape route in the current environment.
@@ -323,8 +338,9 @@ interface LaunchKitUtils {
      * `true` inside the KakaoTalk / LINE in-app browsers, which ship dedicated routes on
      * both Android and iOS. Other webviews depend on the OS route: Android needs a working
      * `intent://` (see {@link canOpenIntent}), iOS needs the undocumented `x-safari-` scheme
-     * (tried on iOS 15 and 17+, reported not to work on 15; not on 16, and not inside
-     * Facebook / Instagram / Threads / WeChat / Weibo). `false` outside a webview, and on
+     * (iOS 17.3+, not inside Facebook / Instagram / Threads / WeChat / Weibo). That scheme
+     * reopens `https:` URLs only, so this is `false` on an `http:` page there, although an
+     * `https:` URL passed as `url` can still be reopened. `false` outside a webview, and on
      * every other system but for a KakaoTalk or LINE user agent.
      */
     get canEscapeWebview(): boolean;
@@ -566,21 +582,20 @@ export interface LaunchKitInstance {
     /**
      * Opens a system-settings pane where the platform supports it.
      *
-     * @param type - The settings pane to open; defaults to {@link SettingType.General}.
+     * @param type - The settings pane to open.
      * @returns Resolves when the page appears to background; rejects with an `Error` where
-     * {@link LaunchKitUtils.canOpenSetting} is `false`, for a `type` that is no
-     * {@link SettingType}, and when no settings URL opens.
+     * {@link LaunchKitUtils.canOpenSetting} is `false` for this `type`, and when no settings
+     * URL opens.
      *
      * @remarks
-     * Not supported on iOS (settings schemes are private API), on Linux or an undetected OS,
-     * on Android where {@link LaunchKitUtils.canOpenIntent} is `false`, on Windows below 10
-     * and on macOS below 10.10. Some Android panes fall back to the general settings screen
-     * on older API levels, and stock Android opens none from a browser before the 2023-03
-     * build of 13; macOS 13+ uses the newer System Settings schema, except where the
-     * browser reports every macOS from 10.15 as 10.15: Safari, Firefox, and Chromium on a
-     * plain http page.
+     * On Android the general settings are tried after the pane, so they may open in its place
+     * where the phone's maker is not known. On some phones another screen opens in place of
+     * `Storage` or `Battery`: see {@link LaunchKitUtils.canOpenSetting}. macOS 13+ uses the
+     * newer System Settings schema, except where the browser reports every macOS from 10.15 as
+     * 10.15: Safari, Firefox, and Chromium on a plain http page. Below 13, `Storage` opens
+     * System Preferences without a pane.
      */
-    setting(type?: SettingType): Promise<void>;
+    setting(type: SettingType): Promise<void>;
 
     /**
      * Escapes an in-app browser (webview) by reopening a URL in an external browser.
@@ -594,9 +609,8 @@ export interface LaunchKitInstance {
      * Picks the route for the current environment: KakaoTalk's `kakaotalk://web/openExternal`
      * scheme and LINE's documented `openExternalBrowser=1` query parameter, both working on
      * Android and iOS; other webviews use a Chrome-pinned `intent://` URL on Android and the
-     * undocumented `x-safari-` scheme on iOS (tried on 15 and 17+, reported not to work on
-     * 15; not on 16, and not inside Facebook / Instagram / Threads / WeChat / Weibo). Only
-     * http(s) URLs can be reopened.
+     * undocumented `x-safari-` scheme on iOS (17.3+, `https:` URLs only, and not inside
+     * Facebook / Instagram / Threads / WeChat / Weibo). Only http(s) URLs can be reopened.
      * Rejects outside a webview and where no route is available — gate on
      * {@link LaunchKitUtils.canEscapeWebview} first.
      */
@@ -712,6 +726,11 @@ const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Record<Se
     }
 }
 
+// The "Battery optimization" screen of Android, for phones that close the battery screen when a browser opens it: see getAndroidSettingURLs.
+const ANDROID_BATTERY_OPTIMIZATION_URL: string = 'intent:#Intent;action=android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS;end';
+// The "About device" screen of Android, for phones whose storage screen is closed to browsers: see getAndroidSettingURLs.
+const ANDROID_DEVICE_INFO_URL: string = 'intent:#Intent;action=android.settings.DEVICE_INFO_SETTINGS;end';
+
 // The Battery pane of an older macOS: see `setting()`.
 const MACOS_ENERGY_SAVER_URL: string = 'x-apple.systempreferences:com.apple.preference.energysaver';
 
@@ -729,6 +748,13 @@ const ANDROID_DEFAULT_TIMEOUT: number = 1000;
 // Sources:     https://github.com/suanmei/callapp-lib/blob/1dcd4ca51e5e156d7a50da36e85a2bfb9a9e9d8d/src/index.ts#L22
 //              https://gist.github.com/trinonsense/da7fd287246381b179dd
 const IOS_DEFAULT_TIMEOUT: number = 2000;
+
+// Browser:     All webviews on iOS, in `escapeWebview()` only
+// Version:     All versions
+// Bug:         The page may hear of the switch to Safari after IOS_DEFAULT_TIMEOUT, so the escape was rejected although Safari had opened.
+// Rationale:   In the iOS 26.2 simulator `visibilitychange` came 1.3–1.4 s after the click with Safari running, and 1.9–2.5 s with it closed before. Not measured on an iPhone. No other address waits behind an escape, so the longer time delays its rejection alone.
+// Sources:     None found
+const IOS_ESCAPE_TIMEOUT: number = 3000;
 
 // Browser:     All browsers on Windows, macOS and every other system; `setting()` on every system
 // Version:     All versions
@@ -967,7 +993,7 @@ function isOlder(version: string, than: string): boolean {
     // Browser:     Every browser that does not tell the version asked for, such as that of its system: an iPad app's web view, "Desktop site" on Android
     // Version:     Unknown (`''`)
     // Bug:         The user agent does not name that version, so there is nothing to compare.
-    // Rationale:   The kit's own choice, not run on a device: an unknown version is taken for a current one. So `x-safari-` is tried on iPadOS 16 too, which does not know it.
+    // Rationale:   The kit's own choice, not run on a device: an unknown version is taken for a current one. So `x-safari-` is tried on an iPadOS older than 17.3 too, which does not know it.
     // Sources:     web-platform-kit 0.0.8, JSDoc of `os`
     return version !== '' && PlatformKit.compareVersion(version, than) < 0;
 }
@@ -1712,7 +1738,7 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
             }
 
             // scheme / packageName / fallback ⭢ intent
-            //
+
             // Browser:     All browsers on Android (the bug was read in Chrome and Firefox)
             // Version:     All versions (Chrome read at 44, 57 and 133; Firefox from 41.0)
             // Bug:         An intent whose `package=` app is missing, and which has no http(s) fallback, opens Google Play by itself, before a function fallback can run and with every store switched off.
@@ -1722,7 +1748,7 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
             //              https://bugzilla.mozilla.org/show_bug.cgi?id=1999033
             //              https://bugzilla.mozilla.org/show_bug.cgi?id=1168980
             //              https://bugzilla.mozilla.org/show_bug.cgi?id=1919888
-            //
+
             // Browser:     All browsers on Android (the bug was read in Chrome)
             // Version:     All versions (read at 44, 57 and 133)
             // Bug:         An `S.browser_fallback_url` that is not http(s) is dropped, so Play is named by its https page.
@@ -2034,22 +2060,26 @@ function isPartnerAppOnly(): boolean {
     return /weibo.*weibo__[\d.]+/i.test(PlatformKit.userAgent);
 }
 
-function canOpenXSafari(): boolean {
+function canOpenXSafari(url: string): boolean {
     // See canEscapeWebview: on macOS the scheme opens Safari too, but the kit does not use it there.
     if (PlatformKit.os.name !== 'ios') return false;
 
-    const version: string = PlatformKit.os.version;
-
     // Browser:     All webviews on iOS
-    // Version:     iOS < 15.0, 16.0 ≤ iOS < 17.0
-    // Bug:         `x-safari-https://` opens nothing: Safari does not know this undocumented scheme yet.
-    // Rationale:   Reported to work on iOS 17.5.1 and 18, and not on 16. iOS 15 is let through for one test, which its author withdrew the next day: "Doesn't work on 15 or 16!". Safari in the 13.2, 13.7, 14.0 and 15.0 simulators does not declare the scheme; in 17.0 and 17.2 it does not either, and in 18.0 it does, so 17.0–17.4 may fail as well (not run), though a comment on the WebKit bug has it working from "at least v17.0+".
-    // Sources:     https://christiantietze.de/posts/2023/05/safari-for-mac-url-scheme/
-    //              https://g0v.social/@yee/112641945839495473
+    // Version:     iOS < 17.3
+    // Bug:         `x-safari-https://` opens nothing: Safari does not register this undocumented scheme yet.
+    // Rationale:   Safari's Info.plist lacks it in 17.2.1 (21C66) and has it in 17.3 (21D50). As a link in Safari it was refused on 15.5, 16.5, 17.0 and 17.1 and opened on 17.3.1, 17.4.1, 17.5.1 and 27.2. From an app's web view it failed in the 17.0 and 17.2 simulators and opened in those of 18.0 and 26.2. A comment on the WebKit bug has it working from "at least v17.0+", which did not hold.
+    // Sources:     https://updates.cdn-apple.com/2023FallFCS/fullrestores/052-15716/DAB13739-FDF4-40A6-A729-4EFC82A0DF48/iPhone15,4_17.2.1_21C66_Restore.ipsw
+    //              https://updates.cdn-apple.com/2024WinterFCS/fullrestores/042-81307/7362516A-77F8-4F0A-BA70-83F2AE6325BC/iPhone15,4_17.3_21D50_Restore.ipsw
     //              https://mastodon.social/@timonus/112649050598787046
     //              https://bugs.webkit.org/show_bug.cgi?id=240025
-    if (isOlder(version, '15.0')) return false;
-    if (PlatformKit.compareVersion(version, '16.0') >= 0 && isOlder(version, '17.0')) return false;
+    if (isOlder(PlatformKit.os.version, '17.3')) return false;
+
+    // Browser:     All webviews on iOS
+    // Version:     All versions (run up to iOS 27.2)
+    // Bug:         `x-safari-http://` opens nothing: Safari registers `x-safari-https` alone.
+    // Rationale:   Refused as a link in Safari on 17.5.1 and 27.2, and from an app's web view in the 17.0, 17.2, 18.0 and 26.2 simulators. The URL is not turned into an `https:` one, as nothing says that the server answers there.
+    // Sources:     https://updates.cdn-apple.com/2024WinterFCS/fullrestores/042-81307/7362516A-77F8-4F0A-BA70-83F2AE6325BC/iPhone15,4_17.3_21D50_Restore.ipsw
+    if (/^http:/i.test(url)) return false;
 
     // Browser:     Facebook / Instagram / Threads (iOS in-app browsers)
     // Version:     All versions (reported from Instagram 417, on Facebook 550 and on Threads from 2026-03)
@@ -2079,7 +2109,7 @@ function canEscapeWebview(): boolean {
 
     // Android and iOS: see canOpenIntent and canOpenXSafari.
     if (PlatformKit.os.name === 'android') return canOpenIntent();
-    if (PlatformKit.os.name === 'ios') return canOpenXSafari();
+    if (PlatformKit.os.name === 'ios') return canOpenXSafari(getTopmostWindow().location.href);
 
     // Browser:     All other webviews on Windows, macOS and every other system
     // Version:     All versions
@@ -2089,6 +2119,102 @@ function canEscapeWebview(): boolean {
     //              https://textslashplain.com/2022/07/18/edge-url-schemes
     //              https://christiantietze.de/posts/2023/05/safari-for-mac-url-scheme/
     return false;
+}
+
+function canOpenAndroidSetting(version: string): boolean {
+    if (!canOpenIntent()) return false;
+
+    // Browser:     Chromium browsers on Android (Chrome from 110)
+    // Version:     Android "10", as in "Android 10; K"
+    // Bug:         They write this 10 on every phone, so refusing it would refuse a newer Android as well.
+    // Rationale:   Taken for unknown, and an unknown version passes, as in isOlder. Firefox always writes the real one, also where web-platform-kit reads it behind "Desktop site". web-platform-kit replaces it with the version of the Client Hints a moment after the page has loaded, and a real Android 10 is "10.0.0" from then on. A plain http page has no Client Hints, so it stays 10 there. A user agent with a model in place of the K is taken at its word.
+    // Sources:     https://www.chromium.org/updates/ua-reduction/
+    //              web-platform-kit 0.0.8, JSDoc of `ready`
+    if (version === '10' && PlatformKit.browser.name !== 'firefox' && !/android 10(?!; k\b)/i.test(PlatformKit.userAgent)) return true;
+
+    // Browser:     All browsers on Android
+    // Version:     Android < 13, and 13 on every phone but a Pixel
+    // Bug:         No settings screen opens from a page: the Settings app does not mark its screens as open to browsers (category BROWSABLE), and Chrome and Firefox add that category to every `intent:` link.
+    // Rationale:   None of the releases read from 4.0.3 to android-13.0.0_r31 marks any of the nine screens used here. Run with Chrome, nothing opened on 10 and 11 (Samsung), 11 (Motorola), 12 (Google, Xiaomi) and 13 (Samsung, Xiaomi, Motorola, OnePlus, Oppo, Realme, Vivo). From 14 all eight makers open them, if not every one: see isAndroidSettingClosed and getAndroidSettingURLs.
+    // Sources:     https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-13.0.0_r31/AndroidManifest.xml
+    //              https://android.googlesource.com/platform/packages/apps/Settings/+/9cf026692bd1e062e9d67f7b61e33136247014d7
+    if (!isOlder(version, '14')) return true;
+    if (isOlder(version, '13')) return false;
+
+    // Browser:     All browsers on Pixel phones
+    // Version:     Android 13, builds of 2023-03 and later
+    // Bug:         The version alone would refuse them, though these builds mark all nine screens. Google made them for Pixel phones alone.
+    // Rationale:   No browser tells the build, so the model decides. Every Pixel with 13 has such a build but Pixel 4 and 4 XL, whose last one is android-13.0.0_r31. A Pixel that was not updated since passes and opens nothing: a Pixel 7 and a 7 Pro did so when run, so the opening itself is known from the source alone. A model that is not told (Firefox, "Desktop site") is refused; one not told yet passes.
+    // Sources:     https://source.android.com/docs/setup/reference/build-numbers
+    //              https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-13.0.0_r32/AndroidManifest.xml
+    //              https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-13.0.0_r84/AndroidManifest.xml
+    const model: string | null = getAndroidModel();
+
+    return model === null || (isPixelModel(model) && !isPixel4Model(model));
+}
+
+function isAndroidSettingClosed(type: SettingType, version: string): boolean {
+    const model: string = getAndroidModel() || '';
+
+    // Browser:     All browsers on phones of OnePlus, Oppo, Realme and Vivo
+    // Version:     Android 14 to 16, on Vivo 14 and 15
+    // Bug:         The general settings are closed to browsers, so nothing opens.
+    // Rationale:   Their Settings apps do not mark that screen as open to browsers (category BROWSABLE): read in nine builds of the first three and in two of Vivo (14, and 16 of the iQOO 13), and run on eleven phones. No other address leads there: none was found in the rest of those apps, in 86 other apps of these makers and Xiaomi, or in Google's apps.
+    // Sources:     https://dumps.tadiphone.dev/dumps/oneplus/op5d35l1
+    //              https://dumps.tadiphone.dev/dumps/oppo/op56edl1
+    //              https://dumps.tadiphone.dev/dumps/realme/re608el1
+    //              https://dumps.tadiphone.dev/dumps/vivo/v2308
+    if (type === 'general' && (isOnePlusModel(model) || isOppoModel(model) || isRealmeModel(model)) && !isOlder(version, '14') && isOlder(version, '17')) return true;
+    if (type === 'general' && isVivoModel(model) && !isOlder(version, '14') && isOlder(version, '16')) return true;
+
+    // Browser:     All browsers on Vivo phones
+    // Version:     Android 16
+    // Bug:         The storage screen is closed to browsers, and the language screen closes as soon as a browser has opened it. Both open and stay on 14 and 15, where the general one is closed instead.
+    // Rationale:   The general settings open and lead to both; reached that way, the language screen stays. They are another screen, so the caller may choose them and the kit does not. DEVICE_INFO_SETTINGS opens too, but shows no more of the storage than its size. Run on Vivo V30 (14), T4x (15) and T5x (16). Phones with 16 may differ: an iQOO 13 build of 2025-03, read and not run, has the storage open and the general settings closed.
+    // Sources:     Own runs of 2026-12-24 on real phones, not published
+    if ((type === 'storage' || type === 'language') && isVivoModel(model) && !isOlder(version, '16') && isOlder(version, '17')) return true;
+
+    // Browser:     All browsers on phones of Xiaomi (Redmi and POCO included)
+    // Version:     Android 14 to 16
+    // Bug:         The accounts screen is closed to browsers.
+    // Rationale:   The general settings open and lead to it, but are another screen, so the caller may choose them and the kit does not. Run on Redmi Note 13 Pro 5G (14), Note 14 Pro 5G (15) and Note 15 5G (16); a list read from two firmwares has the same. ADD_ACCOUNT_SETTINGS opens too (run on all three), but only offers to add an account.
+    // Sources:     https://github.com/specters312/specters312.github.io/blob/main/data/xiaomi-activity-intents.json
+    //              Own runs of 2026-12-24 on real phones, not published
+    if (type === 'accounts' && isXiaomiModel(model) && !isOlder(version, '14') && isOlder(version, '17')) return true;
+
+    return false;
+}
+
+function getAndroidSettingURLs(type: SettingType, version: string): string[] {
+    const general: string = SETTING_URL.android.general;
+    const model: string = getAndroidModel() || '';
+
+    if (type === 'general') return [general];
+
+    // Browser:     All browsers on phones of OnePlus, Oppo and Realme
+    // Version:     Android 14 to 16
+    // Bug:         The storage screen is closed to browsers, and so is the general one.
+    // Rationale:   "About device" opens and shows the storage; on a OnePlus 12R it led on to the storage screen. Run on OnePlus 12R (14), 13R (15) and 15R (16), Oppo Reno 8T (14), F29 (15) and K14x (16), and Realme 12+ (14), P3 (15) and P4 Power (16). MEMORY_CARD_SETTINGS, MANAGE_STORAGE, MANAGE_PACKAGE_STORAGE and Oppo's own settings search opened nothing on the five of them where they were tried (the three of OnePlus, and the two on 14). Models of another form, such as LE2113 of an older OnePlus, were not run and take the order at the end.
+    // Sources:     Own runs of 2026-12-24 on real phones, not published
+    if (type === 'storage' && (isOnePlusModel(model) || isOppoModel(model) || isRealmeModel(model)) && !isOlder(version, '14') && isOlder(version, '17')) return [ANDROID_DEVICE_INFO_URL];
+
+    // Browser:     All browsers on phones of Oppo and Realme
+    // Version:     Android 14
+    // Bug:         The battery screen slides in and closes at once, so the promise resolves with nothing left open.
+    // Rationale:   "Battery optimization" opens and stays: run on Oppo Reno 8T and Realme 12+. The general settings open nothing on both, POWER_USAGE_SUMMARY nothing on the Reno 8T. The battery screen stays open on OnePlus 12R (14), and on Oppo and Realme from 15 (F29, K14x, P3, P4 Power).
+    // Sources:     Own runs of 2026-12-24 on real phones, not published
+    if (type === 'battery' && (isOppoModel(model) || isRealmeModel(model)) && !isOlder(version, '14') && isOlder(version, '15')) return [ANDROID_BATTERY_OPTIMIZATION_URL];
+
+    // Browser:     Chrome (Android)
+    // Version:     All versions (run on 152)
+    // Bug:         Only the first address of a tap opens by itself. For the next one Chrome asks "Continue to Settings?", and the kit has rejected before the user answers.
+    // Rationale:   That is why the known cases above have one address, and those of isAndroidSettingClosed none. This order is for a phone whose maker is not told or not known: the pane, the general settings, and for the storage "About device", which opened on every phone with Android 14 or later where the two did not.
+    // Sources:     Own runs of 2026-12-24 on real phones, not published
+    const urls: string[] = [SETTING_URL.android[type], general];
+
+    if (type === 'storage') urls.push(ANDROID_DEVICE_INFO_URL);
+
+    return urls;
 }
 
 function canOpenWindowsSetting(version: string): boolean {
@@ -2106,9 +2232,15 @@ function canOpenWindowsSetting(version: string): boolean {
     return PlatformKit.compareVersion(version, '10') >= 0;
 }
 
-function canOpenSetting(): boolean {
+function isSettingType(type: SettingType): boolean {
+    return Object.prototype.hasOwnProperty.call(SETTING_URL.android, type);
+}
+
+function canOpenSetting(type: SettingType): boolean {
     const os: OS = PlatformKit.os.name;
     const version: string = PlatformKit.os.version;
+
+    if (!isSettingType(type)) return false;
 
     // Browser:     All browsers on Linux (ChromeOS, Tizen, webOS, KaiOS) and on an unknown system
     // Version:     All versions
@@ -2116,6 +2248,7 @@ function canOpenSetting(): boolean {
     // Rationale:   web-platform-kit names them `linux` from 0.0.6 and `unknown` before. Whether any of them has a URL for its settings was not looked into.
     // Sources:     Commit 5c0423e of this repository
     //
+
     // Browser:     All browsers on iOS
     // Version:     All versions
     // Bug:         No public URL opens any of the panes offered here.
@@ -2123,6 +2256,7 @@ function canOpenSetting(): boolean {
     // Sources:     https://developer.apple.com/documentation/uikit/uiapplication/opensettingsurlstring
     //              https://stackoverflow.com/a/58502269
     //
+
     // Browser:     All browsers on macOS
     // Version:     macOS < 10.10
     // Bug:         The scheme `x-apple.systempreferences:` does not exist yet.
@@ -2130,11 +2264,12 @@ function canOpenSetting(): boolean {
     // Sources:     https://stackoverflow.com/a/24703872
     //              https://www.mbsplugins.de/archive/2020-04-05/MacOS_System_Preference_Links/monkeybreadsoftware_blog_xojo
     //
-    // Android and Windows: see canOpenIntent and canOpenWindowsSetting.
+
+    // Android and Windows: see canOpenAndroidSetting, isAndroidSettingClosed and canOpenWindowsSetting.
     return !(
         os === 'unknown'
         || os === 'linux'
-        || (os === 'android' && !canOpenIntent())
+        || (os === 'android' && (!canOpenAndroidSetting(version) || isAndroidSettingClosed(type, version)))
         || os === 'ios'
         || (os === 'windows' && !canOpenWindowsSetting(version))
         || (os === 'macos' && isOlder(version, '10.10'))
@@ -2329,8 +2464,8 @@ function createEscapeWebviewDoor(url: string): EscapeWebviewDoor | undefined {
     //              https://developer.android.com/reference/android/content/Intent#setPackage(java.lang.String)
     if (PlatformKit.os.name === 'android' && canOpenIntent()) return {route: 'intent', url: createIntentURL(url, 'com.android.chrome'), observable: true};
 
-    // `x-safari-` goes before the whole URL: see canOpenXSafari. Safari declares `x-safari-https` alone (macOS 26.3, iOS 18.0 and 26.2 simulators), so an `http:` page may get no way out here; not run.
-    if (PlatformKit.os.name === 'ios' && canOpenXSafari()) return {route: 'x-safari', url: 'x-safari-' + url, observable: true};
+    // `x-safari-` goes before the whole URL: see canOpenXSafari.
+    if (PlatformKit.os.name === 'ios' && canOpenXSafari(url)) return {route: 'x-safari', url: 'x-safari-' + url, observable: true};
 
     return undefined;
 }
@@ -2762,8 +2897,8 @@ const LaunchKit: LaunchKitInstance = {
             return canOpenUniversal();
         },
 
-        get canOpenSetting(): boolean {
-            return canOpenSetting();
+        canOpenSetting(type: SettingType): boolean {
+            return canOpenSetting(type);
         },
 
         get canEscapeWebview(): boolean {
@@ -3073,39 +3208,17 @@ const LaunchKit: LaunchKitInstance = {
         return resolveFile(module);
     },
 
-    setting(type: SettingType = SettingType.General): Promise<void> {
+    setting(type: SettingType): Promise<void> {
         const os: OS = PlatformKit.os.name;
         const version: string = PlatformKit.os.version;
-        const urls: string[] = [];
+        let urls: string[] = [];
 
-        if (!Object.prototype.hasOwnProperty.call(SETTING_URL.android, type)) return Promise.reject(new Error('Unknown settings pane: "' + type + '". Use a SettingType value.'));
-        if (!canOpenSetting()) return Promise.reject(new Error('Opening system settings is not supported on this platform. (userAgent: "' + PlatformKit.userAgent + '")'));
+        if (!isSettingType(type)) return Promise.reject(new Error('Unknown settings pane: "' + type + '". Use a SettingType value.'));
+        if (!canOpenSetting(type)) return Promise.reject(new Error('The "' + type + '" settings pane cannot be opened here. (userAgent: "' + PlatformKit.userAgent + '")'));
 
         switch (os) {
             case 'android':
-                // Browser:     All browsers on Android
-                // Version:     Android < 2.0 (accessibility), < 5.1 (battery), < 1.5 (accounts, storage)
-                // Bug:         The action of the pane is not in the SDK yet, so only the general settings are tried.
-                // Rationale:   API levels 5, 22 and 3. 5.0 already has the battery screen under the same action, which the SDK of that version only hides. Stock Android accepts none of these actions from a browser before the 2023-03 build of Android 13, by its manifests (no BROWSABLE category), the general one included. Run on Android 9 and 12L, where none opens, and on 14, where they do.
-                // Sources:     https://developer.android.com/reference/android/provider/Settings
-                //              https://developer.android.com/guide/topics/manifest/uses-sdk-element#ApiLevels
-                //              https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-5.0.0_r1/AndroidManifest.xml
-                //              https://source.android.com/docs/setup/reference/build-numbers
-                //              https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-13.0.0_r31/AndroidManifest.xml
-                //              https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-13.0.0_r32/AndroidManifest.xml
-                if (
-                    (type === 'accessibility' && isOlder(version, '2.0'))
-                    || (type === 'battery' && isOlder(version, '5.1'))
-                    || (type === 'accounts' && isOlder(version, '1.5'))
-                    || (type === 'storage' && isOlder(version, '1.5'))
-                    || type === 'general'
-                ) {
-                    urls.push(SETTING_URL.android.general);
-                    break;
-                }
-
-                urls.push(SETTING_URL.android[type]);
-                urls.push(SETTING_URL.android.general);
+                urls = getAndroidSettingURLs(type, version);
                 break;
             case 'windows':
                 // Browser:     All browsers on Windows
@@ -3122,7 +3235,7 @@ const LaunchKit: LaunchKitInstance = {
                 // Rationale:   Dark Mode came with 10.14. The pane asked for from there to 12, `com.apple.preference.general`, is listed as not opening by URL, so it may open without a pane as well.
                 // Sources:     https://www.apple.com/uk/newsroom/2018/06/apple-introduces-macos-mojave/
                 //              https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Monterey.md
-                //
+
                 // Browser:     All browsers on macOS
                 // Version:     macOS < 10.15 (battery)
                 // Bug:         The pane is still called Energy Saver.
@@ -3132,7 +3245,7 @@ const LaunchKit: LaunchKitInstance = {
                 //              https://bugs.webkit.org/show_bug.cgi?id=216593
                 //              https://bugzilla.mozilla.org/show_bug.cgi?id=1679929
                 //              https://www.mbsplugins.de/archive/2020-04-05/MacOS_System_Preference_Links/monkeybreadsoftware_blog_xojo
-                //
+
                 // Browser:     All browsers on macOS
                 // Version:     macOS < 13.0 (every pane)
                 // Bug:         The app is still System Preferences, whose panes have other ids.
@@ -3190,7 +3303,10 @@ const LaunchKit: LaunchKitInstance = {
 
         const result: EscapeWebviewResult = {route: door.route, url: door.url, verified: door.observable};
 
-        return openURL(0, door.url, getDefaultTimeout(), {nudge: door.observable, unverified: !door.observable})
+        // See IOS_ESCAPE_TIMEOUT.
+        const timeout: number = PlatformKit.os.name === 'ios' ? IOS_ESCAPE_TIMEOUT : getDefaultTimeout();
+
+        return openURL(0, door.url, timeout, {nudge: door.observable, unverified: !door.observable})
             .then(function (): EscapeWebviewResult {
                 return result;
             }, function (): never {
@@ -3202,5 +3318,7 @@ const LaunchKit: LaunchKitInstance = {
 
 // Asked before the first tap too, as an answer that comes after the first timeout is too late.
 if (isIncognitoPromptLost()) readIncognito();
+
+readAndroidModel();
 
 export default LaunchKit;

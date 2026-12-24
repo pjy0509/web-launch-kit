@@ -29,11 +29,11 @@ npm install web-launch-kit
 | `LaunchKit.mail(options?)` | `Promise<void>` | Open the mail composer (`mailto:`) |
 | `LaunchKit.map(options?)` | `Promise<AppOpenedBy>` | Open a map by search query, coordinate or route |
 | `LaunchKit.filepicker(options?)` | `Promise<File[]>` | Pick files or a folder |
-| `LaunchKit.setting(type?)` | `Promise<void>` | Open a system settings pane |
+| `LaunchKit.setting(type)` | `Promise<void>` | Open a system settings pane |
 | `LaunchKit.escapeWebview(options?)` | `Promise<EscapeWebviewResult>` | Reopen a URL (default: the current page) in the external browser |
 | `LaunchKit.utils.canOpenIntent` | `boolean` | Whether `intent://` can open an app here |
 | `LaunchKit.utils.canOpenUniversal` | `boolean` | Whether a universal link can open an app here |
-| `LaunchKit.utils.canOpenSetting` | `boolean` | Whether `setting()` can open a pane here |
+| `LaunchKit.utils.canOpenSetting(type)` | `boolean` | Whether `setting(type)` can open that pane here |
 | `LaunchKit.utils.canEscapeWebview` | `boolean` | Whether `escapeWebview()` has a route here |
 | `LaunchKit.utils.userActivation` | `UserActivationState` | User activation the engine reports: `'active'`, `'sticky'`, `'none'`, `'unknown'` |
 | `LaunchKit.utils.getTrackId(bundleId)` | `Promise<string \| undefined>` | App Store `trackId` of a bundle id |
@@ -434,14 +434,14 @@ const tree = await LaunchKit.filepicker({ directory: true })
 ## System settings
 
 ```js
-if (LaunchKit.utils.canOpenSetting) {
+if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
   await LaunchKit.setting(LaunchKit.SettingType.Network)
 }
 ```
 
 | `SettingType` | Android `android.settings.` | Windows `ms-settings:` | macOS 13+ `x-apple.systempreferences:` | macOS 10.10–12 `x-apple.systempreferences:` |
 | --- | --- | --- | --- | --- |
-| `General` (default) | `SETTINGS` | `system` | `com.apple.systempreferences.GeneralSettings` | (nothing after the colon) |
+| `General` | `SETTINGS` | `system` | `com.apple.systempreferences.GeneralSettings` | (nothing after the colon) |
 | `Network` | `WIFI_SETTINGS` | `network` | `com.apple.Network-Settings.extension` | `com.apple.preference.network` |
 | `Display` | `DISPLAY_SETTINGS` | `display` | `com.apple.Displays-Settings.extension` | `com.apple.preference.displays` |
 | `Appearance` | `DISPLAY_SETTINGS` | `colors` | `com.apple.Appearance-Settings.extension` | `com.apple.preference.general` (10.14+) · nothing after the colon (below 10.14) |
@@ -452,10 +452,28 @@ if (LaunchKit.utils.canOpenSetting) {
 | `Accounts` | `SYNC_SETTINGS` | `emailandaccounts` | `com.apple.Internet-Accounts-Settings.extension` | `com.apple.preferences.internetaccounts` |
 | `Storage` | `INTERNAL_STORAGE_SETTINGS` | `storagesense` | `com.apple.settings.Storage` | (nothing after the colon) |
 
-- Android tries the pane, then the general settings. Below the API level a pane needs (Accessibility: Android 2.0, Battery: 5.1, Accounts and Storage: 1.5), it tries the general settings alone.
-- Stock Android opens settings from a browser only from the March 2023 build of Android 13. Before it, `setting()` rejects although `canOpenSetting` is `true`.
-- Each URL waits 750 ms. `setting()` rejects with an `Error` where `canOpenSetting` is `false`, for a value outside `SettingType` and when no URL opens.
+- Both functions need a `type`, and `canOpenSetting()` answers for that pane alone. Without one, or with a value outside `SettingType`, `canOpenSetting()` returns `false` and `setting()` rejects.
+- Up to 0.0.15 `canOpenSetting` was a value without parentheses, and `setting()` without a `type` opened `General`. In JavaScript, `if (LaunchKit.utils.canOpenSetting)` without the call is now always true.
+- Android tries the pane, then the general settings. `Storage` tries `DEVICE_INFO_SETTINGS` ("About device") last.
+- Android opens settings from a browser from Android 14, and on Pixel phones from the March 2023 build of Android 13. `canOpenSetting()` is `false` below 13. On 13 it is `true` for Pixel phones only, and `false` for a Pixel 4, a Pixel 4 XL, and where the model is not told: in Firefox and in Chrome's "Desktop site". A Pixel on 13 with an older build opens nothing, though it is `true` there.
+- Chrome from 110 and most browsers built on it tell the Android version and the phone's model a moment after the page loads, and never on a plain http page. Until then `canOpenSetting()` is `true` for every pane, below Android 13 too. Call it when the user taps.
+- Each URL waits 750 ms. `setting()` rejects with an `Error` where `canOpenSetting()` is `false` for the same `type`, and when no URL opens.
 - Safari, Firefox and, on a plain http page, Chromium browsers report every macOS from 10.15 as 10.15. They get the last column.
+
+Some makers close a pane to browsers. The kit knows the phone by its model name (`CPH…`, `RMX…`, `V2…`, `2…`, `M2…`):
+
+| Phone | Pane | `canOpenSetting(type)` | `setting(type)` |
+| --- | --- | --- | --- |
+| OnePlus, Oppo, Realme (Android 14–16) | `General` | `false` | Rejects |
+| Vivo (Android 14, 15) | `General` | `false` | Rejects |
+| Vivo (Android 16) | `Storage`, `Language` | `false` | Rejects |
+| Xiaomi, Redmi, POCO (Android 14–16) | `Accounts` | `false` | Rejects |
+| OnePlus, Oppo, Realme (Android 14–16) | `Storage` | `true` | Opens "About device" |
+| Oppo, Realme (Android 14) | `Battery` | `true` | Opens "Battery optimization" |
+
+On Vivo with Android 16 and on Xiaomi with Android 14–16, `General` opens, and leads to the closed pane.
+
+Firefox, Chrome's "Desktop site" and Chrome from 110 on a plain http page do not tell the model, and older phones of these makers have other names. There `canOpenSetting()` is `true` for a closed pane too, and the kit tries the pane first on Android 14 and later. For the URLs after the first, Chrome asks "Continue to Settings?" and `setting()` rejects before the user answers.
 
 ## Escaping in-app browsers
 
@@ -475,12 +493,12 @@ await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
 | `kakaotalk` | KakaoTalk (Android, iOS) | `kakaotalk://web/openExternal?url=<URL>` | `true` |
 | `line` | LINE (Android, iOS) | the URL with `openExternalBrowser=1` | `false` |
 | `intent` | Other Android WebViews where `canOpenIntent` is `true` | `intent://` for Chrome (`package=com.android.chrome`) | `true` |
-| `x-safari` | Other iOS WebViews on iOS 15 and 17+, not in Facebook, Instagram, Threads, WeChat and Weibo | `x-safari-<URL>` | `true` |
+| `x-safari` | Other iOS WebViews on iOS 17.3+, not in Facebook, Instagram, Threads, WeChat and Weibo; `https:` URLs only | `x-safari-<URL>` | `true` |
 
 - `verified: false` means the escape was issued and its result could not be seen. LINE's route loads the URL in the same page. Leaving and staying cannot be told apart.
-- `x-safari-` is an undocumented scheme. It always opens Safari, whatever the default browser. iOS 15 and 16 are reported to ignore it; the kit tries it on 15 and not on 16.
+- `x-safari-` is an undocumented scheme. It always opens Safari, whatever the default browser. Safari knows it from iOS 17.3, and for `https:` URLs only.
 - The `intent://` has no `S.browser_fallback_url`. Where it cannot open and the page stays, the promise rejects with `escape-failed`. On `escape-failed`, open the app in the current page.
-- Only http(s) URLs are reopened. Outside a WebView and where there is no route (Android in-app browsers that block `intent://`; iOS 16 and desktop, except in KakaoTalk and LINE), the promise rejects. Show the button only when `utils.canEscapeWebview` is `true`.
+- Only http(s) URLs are reopened. Outside a WebView and where there is no route (Android in-app browsers that block `intent://`; iOS below 17.3, desktop, and `http:` URLs on iOS, except in KakaoTalk and LINE), the promise rejects. Show the button only when `utils.canEscapeWebview` is `true`.
 
 A page reopened in the same tab can escape again as soon as it loads, without end. `cooldown` refuses the repeated escape.
 
@@ -532,7 +550,7 @@ Runs down to **IE 9**. Every method returns a `Promise`. IE 9–11 need a `Promi
 | iOS QQ, QQBrowser, UC Browser, Qzone | No universal links |
 | Weibo | No `intent://` · no scheme, universal link or native store without `assumeAllowedInApp: true` |
 | Windows below 10, macOS below 10.10 | No settings panes |
-| Stock Android before the March 2023 build of Android 13 | No settings panes, though `canOpenSetting` is `true` |
+| Android below 13, and 13 on a Pixel 4, a Pixel 4 XL and phones other than Pixel | No settings panes |
 
 | Feature | Available in | Without it |
 | --- | --- | --- |

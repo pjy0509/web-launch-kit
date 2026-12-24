@@ -29,11 +29,11 @@ npm install web-launch-kit
 | `LaunchKit.mail(options?)` | `Promise<void>` | 메일 작성 화면 열기(`mailto:`) |
 | `LaunchKit.map(options?)` | `Promise<AppOpenedBy>` | 검색어, 좌표, 경로로 지도 열기 |
 | `LaunchKit.filepicker(options?)` | `Promise<File[]>` | 파일 또는 폴더 선택 |
-| `LaunchKit.setting(type?)` | `Promise<void>` | 시스템 설정 화면 열기 |
+| `LaunchKit.setting(type)` | `Promise<void>` | 시스템 설정 화면 열기 |
 | `LaunchKit.escapeWebview(options?)` | `Promise<EscapeWebviewResult>` | URL(기본값: 현재 페이지)을 외부 브라우저로 다시 열기 |
 | `LaunchKit.utils.canOpenIntent` | `boolean` | 현재 환경에서 `intent://`로 앱을 열 수 있는지 여부 |
 | `LaunchKit.utils.canOpenUniversal` | `boolean` | 현재 환경에서 유니버설 링크로 앱을 열 수 있는지 여부 |
-| `LaunchKit.utils.canOpenSetting` | `boolean` | 현재 환경에서 `setting()`으로 설정 화면을 열 수 있는지 여부 |
+| `LaunchKit.utils.canOpenSetting(type)` | `boolean` | 현재 환경에서 `setting(type)`으로 해당 화면을 열 수 있는지 여부 |
 | `LaunchKit.utils.canEscapeWebview` | `boolean` | 현재 환경에 `escapeWebview()` 경로가 있는지 여부 |
 | `LaunchKit.utils.userActivation` | `UserActivationState` | 엔진이 보고하는 사용자 활성화 상태: `'active'`, `'sticky'`, `'none'`, `'unknown'` |
 | `LaunchKit.utils.getTrackId(bundleId)` | `Promise<string \| undefined>` | 번들 ID의 App Store `trackId` |
@@ -434,14 +434,14 @@ const tree = await LaunchKit.filepicker({ directory: true })
 ## 시스템 설정
 
 ```js
-if (LaunchKit.utils.canOpenSetting) {
+if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
   await LaunchKit.setting(LaunchKit.SettingType.Network)
 }
 ```
 
 | `SettingType` | 안드로이드 `android.settings.` | Windows `ms-settings:` | macOS 13 이상 `x-apple.systempreferences:` | macOS 10.10–12 `x-apple.systempreferences:` |
 | --- | --- | --- | --- | --- |
-| `General`(기본값) | `SETTINGS` | `system` | `com.apple.systempreferences.GeneralSettings` | (콜론 뒤 없음) |
+| `General` | `SETTINGS` | `system` | `com.apple.systempreferences.GeneralSettings` | (콜론 뒤 없음) |
 | `Network` | `WIFI_SETTINGS` | `network` | `com.apple.Network-Settings.extension` | `com.apple.preference.network` |
 | `Display` | `DISPLAY_SETTINGS` | `display` | `com.apple.Displays-Settings.extension` | `com.apple.preference.displays` |
 | `Appearance` | `DISPLAY_SETTINGS` | `colors` | `com.apple.Appearance-Settings.extension` | `com.apple.preference.general`(10.14 이상) · 콜론 뒤 없음(10.14 미만) |
@@ -452,10 +452,28 @@ if (LaunchKit.utils.canOpenSetting) {
 | `Accounts` | `SYNC_SETTINGS` | `emailandaccounts` | `com.apple.Internet-Accounts-Settings.extension` | `com.apple.preferences.internetaccounts` |
 | `Storage` | `INTERNAL_STORAGE_SETTINGS` | `storagesense` | `com.apple.settings.Storage` | (콜론 뒤 없음) |
 
-- 안드로이드는 해당 화면, 일반 설정 순으로 시도합니다. 화면에 필요한 버전(접근성: Android 2.0, 배터리: 5.1, 계정·저장공간: 1.5)보다 낮으면 일반 설정만 시도합니다.
-- 순정 안드로이드는 Android 13의 2023년 3월 빌드부터 브라우저에서 설정을 열 수 있습니다. 그 전에는 `canOpenSetting`이 `true`여도 `setting()`이 거부됩니다.
-- URL마다 750 ms를 기다립니다. `canOpenSetting`이 `false`인 환경, `SettingType`에 없는 값, 어떤 URL도 열리지 않을 때 `Error`로 거부됩니다.
+- 두 함수 모두 `type`이 필요하며, `canOpenSetting()`은 그 화면을 열 수 있는지만 알려 줍니다. `type`이 없거나 `SettingType`에 없는 값이면 `canOpenSetting()`은 `false`를 반환하고 `setting()`은 거부됩니다.
+- 0.0.15까지 `canOpenSetting`은 괄호 없이 읽는 값이었고, `type` 없는 `setting()`은 `General`을 열었습니다. JavaScript에서 괄호 없이 쓴 `if (LaunchKit.utils.canOpenSetting)`은 이제 항상 참입니다.
+- 안드로이드는 해당 화면, 일반 설정 순으로 시도합니다. `Storage`는 마지막으로 `DEVICE_INFO_SETTINGS`("About device")도 시도합니다.
+- 브라우저에서 설정을 열 수 있는 버전은 Android 14부터이며, Pixel은 Android 13의 2023년 3월 빌드부터입니다. `canOpenSetting()`은 Android 13 미만에서 `false`이고, 13에서는 Pixel 4와 4 XL을 뺀 Pixel에서만 `true`입니다. 그보다 오래된 빌드의 Pixel은 `true`여도 열리지 않습니다. Firefox와 Chrome의 "데스크톱 사이트" 모드는 모델명을 알려 주지 않아 13에서 `false`입니다.
+- Chrome 110 이상과 이를 기반으로 한 대부분의 브라우저에서는 안드로이드 버전과 모델명이 페이지가 열린 직후에 확인되며, http 페이지에서는 확인할 수 없습니다. 확인되기 전에는 Android 13 미만에서도 모든 화면에 대해 `canOpenSetting()`이 `true`이므로 사용자가 탭할 때 호출해야 합니다.
+- URL마다 750 ms를 기다립니다. 같은 `type`에 대해 `canOpenSetting()`이 `false`이거나 어떤 URL도 열리지 않으면 `setting()`은 `Error`로 거부됩니다.
 - Safari와 Firefox, http 페이지의 Chromium 브라우저는 macOS 10.15 이상을 모두 10.15로 표시합니다. 마지막 열의 URL을 사용합니다.
+
+일부 제조사는 특정 화면을 브라우저에서 열 수 없게 막아 두었습니다. 기기는 모델명(`CPH…`, `RMX…`, `V2…`, `2…`, `M2…`)으로 구분합니다.
+
+| 기기 | 화면 | `canOpenSetting(type)` | `setting(type)` |
+| --- | --- | --- | --- |
+| OnePlus, Oppo, Realme(Android 14–16) | `General` | `false` | 거부 |
+| Vivo(Android 14, 15) | `General` | `false` | 거부 |
+| Vivo(Android 16) | `Storage`, `Language` | `false` | 거부 |
+| Xiaomi, Redmi, POCO(Android 14–16) | `Accounts` | `false` | 거부 |
+| OnePlus, Oppo, Realme(Android 14–16) | `Storage` | `true` | "About device" 열기 |
+| Oppo, Realme(Android 14) | `Battery` | `true` | "Battery optimization" 열기 |
+
+Vivo(Android 16)와 Xiaomi(Android 14–16)에서는 `General`이 열리며, 막힌 화면은 그 안에서 들어갈 수 있습니다.
+
+Firefox, Chrome의 "데스크톱 사이트" 모드, http 페이지의 Chrome 110 이상에서는 모델명을 알 수 없고, 같은 제조사라도 오래된 기기는 모델명 형식이 다릅니다. 이때는 막힌 화면도 `canOpenSetting()`이 `true`이며, Android 14 이상에서는 원래 화면부터 시도합니다. 두 번째 URL부터는 Chrome이 "Continue to Settings?"라고 묻고, 사용자가 답하기 전에 `setting()`이 거부됩니다.
 
 ## 인앱 브라우저 탈출
 
@@ -475,12 +493,12 @@ await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
 | `kakaotalk` | 카카오톡(안드로이드, iOS) | `kakaotalk://web/openExternal?url=<URL>` | `true` |
 | `line` | LINE(안드로이드, iOS) | `openExternalBrowser=1`을 추가한 URL | `false` |
 | `intent` | `canOpenIntent`가 `true`인 기타 안드로이드 웹뷰 | Chrome용 `intent://`(`package=com.android.chrome`) | `true` |
-| `x-safari` | iOS 15, iOS 17 이상의 기타 iOS 웹뷰(Facebook, Instagram, Threads, WeChat, Weibo 제외) | `x-safari-<URL>` | `true` |
+| `x-safari` | iOS 17.3 이상의 기타 iOS 웹뷰(Facebook, Instagram, Threads, WeChat, Weibo 제외), `https:` URL만 | `x-safari-<URL>` | `true` |
 
 - `verified: false`는 탈출을 실행했지만 결과를 확인할 수 없다는 뜻입니다. LINE 경로는 같은 페이지에서 URL을 엽니다. 떠난 경우와 남은 경우를 구분할 수 없습니다.
-- `x-safari-`는 문서화되지 않은 스킴입니다. 기본 브라우저와 관계없이 항상 Safari를 엽니다. iOS 15와 16에서는 동작하지 않는다는 보고가 있습니다. iOS 15에서는 시도하고 iOS 16에서는 시도하지 않습니다.
+- `x-safari-`는 문서화되지 않은 스킴입니다. 기본 브라우저와 관계없이 항상 Safari를 엽니다. iOS 17.3부터 `https:` URL에만 동작합니다.
 - `intent://`에는 `S.browser_fallback_url`이 없습니다. 열 수 없어 페이지에 머무르면 `escape-failed`로 거부됩니다. `escape-failed`면 현재 페이지에서 앱을 엽니다.
-- http(s) URL만 다시 엽니다. 웹뷰 밖과 경로가 없는 환경(`intent://`를 차단하는 안드로이드 인앱 브라우저, 카카오톡과 LINE을 제외한 iOS 16과 데스크톱)에서는 거부됩니다. 버튼은 `utils.canEscapeWebview`가 `true`일 때만 표시합니다.
+- http(s) URL만 다시 엽니다. 웹뷰 밖과 경로가 없는 환경(`intent://`를 차단하는 안드로이드 인앱 브라우저, 카카오톡과 LINE을 제외한 iOS 17.3 미만, iOS의 `http:` URL, 데스크톱)에서는 거부됩니다. 버튼은 `utils.canEscapeWebview`가 `true`일 때만 표시합니다.
 
 같은 탭에 다시 열린 페이지는 불러오는 즉시 다시 탈출하며 끝없이 반복될 수 있습니다. `cooldown`은 반복된 탈출을 거부합니다.
 
@@ -532,7 +550,7 @@ await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
 | iOS QQ, QQBrowser, UC Browser, Qzone | 유니버설 링크 없음 |
 | 웨이보 | `intent://` 없음 · `assumeAllowedInApp: true` 없이는 스킴, 유니버설 링크, 네이티브 스토어 없음 |
 | Windows 10 미만, macOS 10.10 미만 | 설정 화면 없음 |
-| 순정 안드로이드(Android 13의 2023년 3월 빌드 전) | 설정 화면 없음(`canOpenSetting`은 `true`) |
+| Android 13 미만, Pixel이 아니거나 Pixel 4, 4 XL인 Android 13 | 설정 화면 없음 |
 
 | 기능 | 지원 버전 | 없을 때 |
 | --- | --- | --- |
