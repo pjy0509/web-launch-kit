@@ -163,8 +163,10 @@ export declare interface AppInfo {
     /**
      * Extra query parameters for every store URL this OS resolves: the native
      * store scheme, the web store page, and the Play page a built `intent://`
-     * carries in `S.browser_fallback_url`. Never touches the intent's
-     * `package=` clause. Keys and values are URL-encoded here.
+     * carries in `S.browser_fallback_url`. In Firefox for Android from 79 an intent
+     * built without a `fallback` names no package with them, as Firefox would open
+     * Google Play without them (a web address as `scheme` keeps its package).
+     * Keys and values are URL-encoded here.
      *
      * @example `{ referrer: 'atlas=abc.def' }` on Android, `{ cid: 'abc.def' }` on Windows.
      */
@@ -172,12 +174,22 @@ export declare interface AppInfo {
 }
 
 export declare interface AndroidAppInfo extends AppInfo {
+    /**
+     * In Firefox for Android from 79 an http(s) `S.browser_fallback_url` and the `package=`
+     * beside it are taken out, and that page is opened as the `fallback` unless one is given.
+     * `package=` stays where the page is just that app's on Google Play. An intent for a web
+     * address is not changed, but with such a page it is left out beside a `scheme` for an
+     * app. In 59-68 every intent with another address, `action` or the like than such a
+     * `scheme` is left out.
+     */
     intent?: URLCandidate;
     /**
      * Android browsers open Google Play for a missing app when an intent names its package;
      * Chrome opens an http(s) fallback of the intent instead. The `intent://` built from
      * `scheme` therefore names the package only with an http(s) `fallback`, or without a
-     * `fallback` where a store is allowed.
+     * `fallback` where a store is allowed. Firefox for Android from 79 gets no intent with
+     * an http(s) `fallback`, so any app that handles the scheme can open there (a web address
+     * as `scheme` still gets one, and a scheme with a capital letter one without the package).
      */
     packageName?: string;
     allowIntent?: boolean;
@@ -287,10 +299,9 @@ interface LaunchKitUtils {
      * Whether Android `intent://` links can launch apps in the current browser.
      *
      * @remarks
-     * `false` outside Android; in Firefox below 41, 59–68, 80–81 and 96–106 and in
-     * Opera below 14; and inside in-app browsers where an intent is reported or taken not
-     * to launch: WeChat, QQ, Qzone, Baidu, Weibo, Facebook, Messenger, Instagram, TikTok
-     * and TikTok Lite.
+     * `false` outside Android; in Firefox below 41, 80 and 81 and in Opera below 14; and
+     * inside in-app browsers where an intent is reported or taken not to launch: WeChat, QQ,
+     * Qzone, Baidu, Weibo, Facebook, Messenger, Instagram, TikTok and TikTok Lite.
      */
     get canOpenIntent(): boolean;
 
@@ -315,8 +326,8 @@ interface LaunchKitUtils {
      * @remarks
      * No pane opens on iOS, on Android where {@link canOpenIntent} is `false`, below 13 and on 13
      * but for a Pixel other than 4 and 4 XL whose browser tells the model (Firefox does not),
-     * on Windows below 10, on macOS below 10.10, on Linux (ChromeOS, Tizen, webOS and KaiOS
-     * included), and on an undetected OS.
+     * in Firefox for Android but 61–68, on Windows below 10, on macOS below 10.10, on Linux
+     * (ChromeOS, Tizen, webOS and KaiOS included), and on an undetected OS.
      *
      * Some phone makers close a pane to browsers: `General` on OnePlus, Oppo and Realme
      * (Android 14 to 16) and on Vivo (14, 15), `Storage` and `Language` on Vivo (16), `Accounts`
@@ -326,8 +337,8 @@ interface LaunchKitUtils {
      *
      * Chrome from 110 and most browsers built on it tell the Android version and the model a
      * moment after the page has loaded, so call it when the user taps. Until then, and for good
-     * on a plain http page, this is `true` for every pane. Firefox never tells the model, nor
-     * does Chrome in "Desktop site": a pane closed by the maker is `true` there.
+     * on a plain http page, this is `true` for every pane. Firefox 61–68 does not tell the
+     * model, nor does Chrome in "Desktop site": a pane closed by the maker is `true` there.
      */
     canOpenSetting(type: SettingType): boolean;
 
@@ -741,6 +752,15 @@ const MACOS_ENERGY_SAVER_URL: string = 'x-apple.systempreferences:com.apple.pref
 // Sources:     https://github.com/hampusohlsson/browser-deeplink/blob/master/browser-deeplink.js#L40
 const ANDROID_DEFAULT_TIMEOUT: number = 1000;
 
+// Browser:     Firefox (Android)
+// Version:     111 ≤ v
+// Bug:         Firefox asks in every tab before it opens an app (from 112 not in a normal tab with "Open links in apps" on "Always"), and the page is not told. After ANDROID_DEFAULT_TIMEOUT the next candidate would run, or `app()` reject, with less time to answer.
+// Rationale:   No measurement behind 2000; it is the time that an intent and the scheme after it had together. An answer after it still opens the app. To 110 only private tabs ask, and a page cannot tell them apart in every version.
+// Sources:     https://github.com/mozilla-mobile/firefox-android/blob/fenix-v111.0/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt#L107
+//              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_162_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt#L164-L166
+//              Own runs of 2026-12-25 on an emulator (Android 9), not published
+const ANDROID_PROMPT_TIMEOUT: number = 2000;
+
 // Browser:     All browsers on iOS
 // Version:     All versions
 // Bug:         The page hears of the app switch late, so a shorter time would fire the next candidate while the app is opening.
@@ -849,7 +869,7 @@ function getDefaultTimeout(): number {
     // See ANDROID_DEFAULT_TIMEOUT, IOS_DEFAULT_TIMEOUT and WINDOWS_DEFAULT_TIMEOUT.
     switch (PlatformKit.os.name) {
         case 'android':
-            return ANDROID_DEFAULT_TIMEOUT;
+            return isFirefoxAndroid('111.0') ? ANDROID_PROMPT_TIMEOUT : ANDROID_DEFAULT_TIMEOUT;
         case 'ios':
             return IOS_DEFAULT_TIMEOUT;
         case 'windows':
@@ -1148,7 +1168,17 @@ function isNudgeHarmful(): boolean {
     //              https://raw.githubusercontent.com/mdn/browser-compat-data/main/browsers/chrome_android.json
     //              https://developer.android.com/about/versions/kitkat
     //              https://chromium.googlesource.com/chromium/src/+/7bcc68456cea
-    return PlatformKit.os.name === 'android' && PlatformKit.engine.name === 'blink';
+
+    // Browser:     Firefox (Android)
+    // Version:     All versions
+    // Bug:         To 84 the iframe opens the app a second time, and in a private tab of 79 and 80 it can crash Firefox. To 68 the page then mostly gets no `blur`, so the next address opens over the app.
+    // Rationale:   From 85 an address from an iframe that nobody tapped opens nothing, so no version needs the iframe. The crash was seen in 79.0.5 and 80.1.3; 81.1.0 has the `showNow` that ends it.
+    // Sources:     https://github.com/mozilla-mobile/android-components/blob/v67.0.17/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksInterceptor.kt#L76-L87
+    //              https://github.com/mozilla-mobile/android-components/blob/v70.0.20/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksInterceptor.kt#L78-L79
+    //              https://github.com/mozilla-mobile/android-components/blob/v54.0.6/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt#L80-L82
+    //              https://github.com/mozilla-mobile/android-components/blob/v57.0.5/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt#L80-L82
+    //              Own runs of 2026-12-25 on an emulator (Android 9), not published
+    return PlatformKit.os.name === 'android' && (PlatformKit.engine.name === 'blink' || PlatformKit.engine.name === 'gecko');
 }
 
 function openURL(tried: number, url: string, timeout: number, behaviour: OpenURLBehaviour = {}): Promise<void> {
@@ -1202,7 +1232,7 @@ function openURL(tried: number, url: string, timeout: number, behaviour: OpenURL
             }
         }
 
-        // Browser:     Every browser but Blink on Android: see isNudgeHarmful
+        // Browser:     Every browser but Blink and Gecko on Android: see isNudgeHarmful
         // Version:     All versions
         // Bug:         A custom scheme is fired once more in a hidden iframe, in case the browser ignored the navigation above.
         // Rationale:   No browser that needs it is on record: Chrome's old page only has an iframe open an app in the Android browser and in Chrome to 18, and no longer from 25. No measurement behind 500. A web page gets no iframe, as it would be fetched twice.
@@ -1695,6 +1725,8 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
     let intent: string | undefined;
     let packageName: string | undefined;
     let allowIntent: boolean = true;
+    let skipScheme: boolean = false;
+    let skipAppStore: boolean = false;
 
     // ios & macos
     let bundleId: string | undefined;
@@ -1742,7 +1774,7 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
             // Browser:     All browsers on Android (the bug was read in Chrome and Firefox)
             // Version:     All versions (Chrome read at 44, 57 and 133; Firefox from 41.0)
             // Bug:         An intent whose `package=` app is missing, and which has no http(s) fallback, opens Google Play by itself, before a function fallback can run and with every store switched off.
-            // Rationale:   So the package is named only where Play, or an http(s) fallback, is the wish. Firefox still tries Play before that fallback while "Open links in apps" is on "Ask" (the default from 135; it asks first) or "Always".
+            // Rationale:   So the package is named only where Play, or an http(s) fallback, is the wish. Firefox from 79 may try Play before that fallback: see isIntentFallbackUnsafe.
             // Sources:     https://github.com/chromium/chromium/blob/133.0.6943.49/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java#L1091-L1118
             //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_162_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L162-L169
             //              https://bugzilla.mozilla.org/show_bug.cgi?id=1999033
@@ -1756,19 +1788,74 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
             // Sources:     https://github.com/chromium/chromium/blob/133.0.6943.49/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java#L564-L568
             //              https://github.com/chromium/chromium/blob/133.0.6943.49/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java#L630-L642
             //              https://chromium.googlesource.com/chromium/src/+/c350fcc871f9
+
+            // Browser:     Firefox (Android)
+            // Version:     44 ≤ v
+            // Bug:         With Play's https page as the fallback, 79–132 open that page although the app is installed. Where the app is missing, 44–50, 57–68 and 82–134 open it as a web page, not in the Play app.
+            // Rationale:   Firefox opens the Play app by itself for a missing `package=` without a fallback, so none is given (133 does not, but opens it from the `market://` that follows). It does so without `storeParams`: up to 68 the page carries them as before, and from 79 the package is left out and the store candidates carry them. A web address keeps its package, as any browser would take it without. 41–43 keep the page: without it they crash on a phone that has no Play app (source, not run).
+            // Sources:     https://github.com/mozilla-firefox/firefox/blob/FENNEC_68_11_0_RELEASE/mobile/android/base/java/org/mozilla/gecko/IntentHelper.java#L516-L545
+            //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_133_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L123-L127
+            //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_41_0b10_RELEASE/mobile/android/base/IntentHelper.java#L204
+            //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX_47_0_RELEASE/mobile/android/components/ContentDispatchChooser.js#L74
+            //              https://bugzilla.mozilla.org/show_bug.cgi?id=1812827
+            //              Own runs of 2026-12-25 on an emulator (Android 9), not published
             if (allowIntent && typeof scheme !== 'undefined' && typeof intent === 'undefined') {
-                if (typeof fallback === 'string' && isWebURL(fallback)) intent = createIntentURL(scheme, packageName, fallback);
-                else if (typeof packageName !== 'undefined' && typeof fallback === 'undefined' && (allowAppStore || allowWebStore)) intent = createIntentURL(scheme, packageName, createWebStoreURL(packageName, os, language, country, storeParams));
-                else intent = createIntentURL(scheme);
+                if (typeof fallback === 'string' && isWebURL(fallback)) {
+                    // The URL Standard turns the scheme of a bare address into lower case, so one with a capital opens its app from an intent alone.
+                    if (!isIntentFallbackUnsafe() || isWebURL(scheme)) intent = createIntentURL(scheme, packageName, fallback);
+                    else if (/^[^:]*[A-Z]/.test(scheme)) intent = createIntentURL(scheme);
+                } else if (typeof packageName !== 'undefined' && typeof fallback === 'undefined' && (allowAppStore || allowWebStore)) {
+                    const hasStoreParams: boolean = appendStoreParams('', storeParams) !== '';
+
+                    if (isFirefoxAndroid(hasStoreParams ? '79.0' : '44.0')) intent = createIntentURL(scheme, hasStoreParams && !isWebURL(scheme) ? undefined : packageName);
+                    else intent = createIntentURL(scheme, packageName, createWebStoreURL(packageName, os, language, country, storeParams));
+                } else {
+                    intent = createIntentURL(scheme);
+                }
+            } else if (typeof intent !== 'undefined' && isIntentFallbackUnsafe()) {
+                intent = cutIntentFallback(intent);
             }
 
-            if (typeof timeout === 'undefined') timeout = ANDROID_DEFAULT_TIMEOUT;
+            if (typeof timeout === 'undefined') timeout = getDefaultTimeout();
 
-            if (allowIntent && typeof intent !== 'undefined' && canOpenIntent()) resolved.push(['intent', intent]);
-            if (typeof scheme !== 'undefined' && allowScheme) resolved.push(['scheme', scheme]);
+            if (allowIntent && typeof intent !== 'undefined' && canOpenIntent() && !isIntentCrash(intent)) {
+                const extras: string = intent.substring(intent.indexOf('#Intent;'));
+                const hasFallback: boolean = /;S\.browser_fallback_url=http/i.test(extras);
+                const appScheme: string | undefined = typeof scheme !== 'undefined' && allowScheme && !isWebURL(scheme) ? scheme : undefined;
+
+                skipScheme = typeof appScheme !== 'undefined' && isFirefoxAndroid() && isIntentOfScheme(intent, appScheme);
+
+                const hasOtherScheme: boolean = typeof appScheme !== 'undefined' && !skipScheme;
+
+                // Browser:     Firefox (Android)
+                // Version:     59 ≤ v < 69 and 79 ≤ v
+                // Bug:         A scheme with another address than the intent comes a second after the tap. In 59–68 the error page then replaces the page if no app opens it. From 79 an intent that keeps its web page opens that page although the app is installed, with "Open links in apps" off ("Never" from 112), the default up to 134.
+                // Rationale:   So such an intent is left out, and the scheme and what follows it run at once. 41–47 and 51–58 show the error page too; 41–58 keep the order they had, the intent first.
+                // Sources:     https://github.com/mozilla-firefox/firefox/blob/FENNEC_68_11_0_RELEASE/mobile/android/components/ContentDispatchChooser.js#L107-L114
+                //              https://github.com/mozilla-mobile/android-components/blob/v48.0.11/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksInterceptor.kt#L116-L120
+                //              Own runs of 2026-12-25 on an emulator (Android 9), not published
+                if (!hasOtherScheme || !(isFirefoxAndroid('79.0') ? hasFallback : isFirefoxAndroid('59.0'))) {
+                    resolved.push(['intent', intent]);
+
+                    // Browser:     Firefox (Android)
+                    // Version:     41 ≤ v
+                    // Bug:         Firefox asks before it opens an app, in a private tab from 44 and in every tab from 111 (from 112 not in a normal tab with "Open links in apps" on "Always"), and the page gets no `blur` from that. The app address fired next is asked for over the first question (44–68), takes the place of the app behind the "Open" button (79–110) or is dropped (111+). One that no app opens replaces the page with an error page: always in 41–47, and in 51–68 when fired a second after the tap.
+                    // Rationale:   So the scheme is left out where the intent has the same address, and up to 110 `market://` where the intent names a package and no fallback, and no other app scheme follows: Firefox opens the Play app for that by itself, if the app is missing. Any other `market://` stays, as nothing else opens the Play app or the scheme between them has taken its place; in a private tab of 44–110 it comes before the app. A web page is no such address: it loads behind the question, which stays.
+                    // Sources:     https://github.com/mozilla-mobile/android-components/blob/v48.0.11/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt#L60-L71
+                    //              https://github.com/mozilla-mobile/firefox-android/blob/fenix-v111.0/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt#L107
+                    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_162_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt#L164-L189
+                    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX_47_0_RELEASE/mobile/android/components/ContentDispatchChooser.js#L74
+                    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_68_11_0_RELEASE/mobile/android/components/ContentDispatchChooser.js#L107-L114
+                    //              https://bugzilla.mozilla.org/show_bug.cgi?id=1173147
+                    //              Own runs of 2026-12-25 on an emulator (Android 9), not published
+                    skipAppStore = isFirefoxAndroid() && !isFirefoxAndroid('111.0') && !hasOtherScheme && /;package=/.test(extras) && !hasFallback;
+                }
+            }
+
+            if (typeof scheme !== 'undefined' && allowScheme && !skipScheme) resolved.push(['scheme', scheme]);
             if (typeof fallback !== 'undefined') resolved.push(['fallback', fallback]);
             if (typeof packageName !== 'undefined') {
-                if (allowAppStore && allowScheme) resolved.push(['store', createAppStoreURL(packageName, os, storeParams)]);
+                if (allowAppStore && allowScheme && !skipAppStore) resolved.push(['store', createAppStoreURL(packageName, os, storeParams)]);
                 if (allowWebStore) resolved.push(['store', createWebStoreURL(packageName, os, language, country, storeParams)]);
             }
 
@@ -1859,6 +1946,59 @@ function resolveOptions(option: AppOpenOptions): ResolvedOptions {
     }
 }
 
+// Firefox for Android, of any version or from the one given on.
+function isFirefoxAndroid(since: string = ''): boolean {
+    return PlatformKit.os.name === 'android' && PlatformKit.browser.name === 'firefox' && !isOlder(PlatformKit.browser.version, since);
+}
+
+// Whether an intent must not carry a web page as its `S.browser_fallback_url`.
+function isIntentFallbackUnsafe(): boolean {
+    // Browser:     Firefox (Android)
+    // Version:     79 ≤ v
+    // Bug:         With "Open links in apps" off ("Never" from 112), the default up to 134, the fallback opens although the app is installed. With "Ask", the default from 135, Play comes before the fallback where the app of `package=` is missing, and 140–145 ignore the fallback.
+    // Rationale:   So the scheme is fired and the fallback after it: the app opens with every value of the setting. Where Firefox asks, the fallback loads behind the question as well. It costs the timeout where the app is missing, and any app with that scheme can open. To 68 the fallback opens only where the app is missing: at once, but in 51–56 not after a tap, where the next candidate opens it.
+    // Sources:     https://github.com/mozilla-mobile/android-components/blob/v48.0.11/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksInterceptor.kt#L116-L120
+    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_162_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksInterceptor.kt#L176-L202
+    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_140_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L203
+    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_134_0_RELEASE/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt#L1324-L1327
+    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_135_0_RELEASE/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt#L1325-L1361
+    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_56_0_RELEASE/mobile/android/components/ContentDispatchChooser.js#L74-L77
+    //              https://bugzilla.mozilla.org/show_bug.cgi?id=1999033
+    //              Own runs of 2026-12-25 on an emulator (Android 9), not published
+    return isFirefoxAndroid('79.0');
+}
+
+// Takes the web page out of an intent, to run it as a candidate of its own. The package goes with it, as Firefox would open Google Play for a missing one, but stays where the page is just that app's on Google Play.
+// An intent for a web address is left as it is: without the package any browser would take it.
+function cutIntentFallback(intent: string): string {
+    const parsed: IntentInfo = parseIntentURL(intent);
+
+    if (typeof parsed.fallback === 'undefined' || /^intent:https?:|;scheme=https?;/i.test(intent)) return intent;
+
+    const index: number = intent.indexOf('#Intent;');
+    const play: RegExpExecArray | null = /^https?:\/\/play\.google\.com\/store\/apps\/details\?(?:(?:hl|gl)=[^&]*&)*id=([^&#]+)(?:&(?:hl|gl)=[^&#]*)*$/i.exec(parsed.fallback);
+
+    return intent.substring(0, index) + intent.substring(index).replace(play !== null && play[1] === parsed.packageName ? /;S\.browser_fallback_url=[^;]*/g : /;(?:S\.browser_fallback_url|package)=[^;]*/g, '');
+}
+
+// Whether the intent may crash the browser.
+function isIntentCrash(intent: string): boolean {
+    // Browser:     Firefox (Android)
+    // Version:     v < 61
+    // Bug:         An intent without data, `package=` and http(s) fallback crashes Firefox where no app takes it.
+    // Rationale:   So such an intent of the caller is left out and the next candidates run. 58.0.2 and 59.0 crashed on Android 9; the rest is from the source, where 48–50 do not. 61 has no such line.
+    // Sources:     https://github.com/mozilla-firefox/firefox/blob/FENNEC_58_0_2_RELEASE/mobile/android/base/java/org/mozilla/gecko/IntentHelper.java#L578
+    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_61_0_RELEASE/mobile/android/base/java/org/mozilla/gecko/IntentHelper.java
+    //              Own runs of 2026-12-25 on an emulator (Android 9), not published
+    return isFirefoxAndroid() && isOlder(PlatformKit.browser.version, '61.0') && /^intent:#Intent;/i.test(intent) && !/;(?:scheme|package)=|;S\.browser_fallback_url=http/i.test(intent);
+}
+
+// Whether the intent opens what the scheme opens in the app meant: the same address with no other condition than its package and the category BROWSABLE, without which only Firefox to 68 opens an app from a page, by its scheme. Android tells an upper-case scheme from a lower-case one, and the URL Standard turns that of a bare address into lower case.
+function isIntentOfScheme(intent: string, scheme: string): boolean {
+    return parseIntentURL(intent).scheme === parseIntentURL(createIntentURL(scheme)).scheme
+        && /#Intent;(?:(?:scheme=[a-z][a-z\d+.\-]*|package=[^;]*|action=android\.intent\.action\.VIEW|category=android\.intent\.category\.(?:BROWSABLE|DEFAULT)|S\.[^;]*);)*end;?$/.test(intent);
+}
+
 function canOpenIntent(): boolean {
     // Browser:     All browsers on every system but Android
     // Version:     All versions
@@ -1888,38 +2028,14 @@ function canOpenIntent(): boolean {
     if (browser === 'firefox' && isOlder(version, '41.0')) return false;
 
     // Browser:     Firefox (Android)
-    // Version:     59.0 ≤ v < 68.11.0
-    // Bug:         An `intent://` URL with `package=` goes to its http(s) fallback, or without one to the Play Store, although the app is installed; without `package=` the app opens.
-    // Rationale:   59 is the version of the report, not a known start: the code is the same in 58.0.2. 68.11.0 is the last release of this Firefox, not a fix; the user agent says 68.0 on every 68.x, so all of them are refused.
-    // Sources:     https://bugzilla.mozilla.org/show_bug.cgi?id=1453784
-    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_58_0_2_RELEASE/mobile/android/components/ContentDispatchChooser.js#L59
-    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_68_11_0_RELEASE/mobile/android/components/ContentDispatchChooser.js#L73
-    //              https://www.firefox.com/en-US/firefox/android/68.11.0/releasenotes/
-    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_68_11_0_RELEASE/build/moz.configure/init.configure#L1207
-    if (browser === 'firefox' && PlatformKit.compareVersion(version, '59.0') >= 0 && PlatformKit.compareVersion(version, '68.11.0') < 0) return false;
-
-    // Browser:     Firefox (Android)
     // Version:     80.0 ≤ v < 82.0
-    // Bug:         An `intent://` URL opens the Play Store although its `package=` app is installed, where that app has no screen for the URL. With an http(s) fallback 80 does so only while "Open links in apps" is on.
-    // Rationale:   Reported on an 80 Nightly. The source code of Firefox gives another range, 79–80: 79.0.1 has the same code, and 81.1.0 ships the fix.
+    // Bug:         An `intent://` URL with `package=` opens Google Play although the app is installed, where the app's filter names a scheme alone.
+    // Rationale:   The scheme opens the app there. The code is in 80.0.1–80.1.3 and fixed in 81.1.0; 81 stays refused because it was not run. 79.0.5 opened the app and 80.1.3 Google Play. In a private tab a `market://` after the scheme takes the place of the app behind the "Open" button.
     // Sources:     https://github.com/mozilla-mobile/fenix/issues/12746
-    //              https://github.com/mozilla-mobile/fenix/blob/v79.0.1/buildSrc/src/main/java/AndroidComponents.kt#L6
-    //              https://github.com/mozilla-mobile/android-components/blob/v48.0.11/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L170-L176
     //              https://github.com/mozilla-mobile/android-components/commit/cf408af371de721fb67231cdae02e3fe5ea5094f
     //              https://github.com/mozilla-mobile/fenix/blob/v81.1.0/buildSrc/src/main/java/AndroidComponents.kt#L6
+    //              Own runs of 2026-12-25 on an emulator (Android 9), not published
     if (browser === 'firefox' && PlatformKit.compareVersion(version, '80.0') >= 0 && PlatformKit.compareVersion(version, '82.0') < 0) return false;
-
-    // Browser:     Firefox (Android)
-    // Version:     96.0 ≤ v < 107.0
-    // Bug:         `S.browser_fallback_url` opens although the app is installed; without a fallback the same intent opens the app.
-    // Rationale:   96.2.0 is the version of the report, and 107 fixed a cookie leak on this path (CVE-2022-45413), not this. The source code of Firefox gives another range, 79–134, or 79–132 where the fallback is a Play page: Firefox takes the fallback while "Open links in apps" is off, and off is the default up to 134.
-    // Sources:     https://github.com/mozilla-mobile/fenix/issues/23397
-    //              https://github.com/mozilla-mobile/android-components/blob/v48.0.11/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksInterceptor.kt#L116-L120
-    //              https://github.com/mozilla-mobile/android-components/blob/v96.0.0/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksInterceptor.kt#L121-L125
-    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_133_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L123-L127
-    //              https://bugzilla.mozilla.org/show_bug.cgi?id=1791201
-    //              https://bugzilla.mozilla.org/show_bug.cgi?id=1919888
-    if (browser === 'firefox' && PlatformKit.compareVersion(version, '96.0') >= 0 && PlatformKit.compareVersion(version, '107.0') < 0) return false;
 
     // Browser:     Opera (Android)
     // Version:     v < 14.0
@@ -2122,12 +2238,20 @@ function canEscapeWebview(): boolean {
 }
 
 function canOpenAndroidSetting(version: string): boolean {
-    if (!canOpenIntent()) return false;
+    // Browser:     Firefox (Android)
+    // Version:     v < 61 and 79 ≤ v
+    // Bug:         An intent without data, as every settings address is, opens nothing from 79. To 60 it crashes Firefox where no screen takes it: see isIntentCrash.
+    // Rationale:   68.11.0 opened the general settings on Android 14, and 162.0.2 did not. 58.0.2 and 59.0 opened them as well, but Firefox does not tell the model, so the kit would ask for a pane that the maker has closed, and crash them.
+    // Sources:     https://github.com/mozilla-mobile/android-components/blob/v48.0.11/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L183
+    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX-ANDROID_162_0_RELEASE/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L177
+    //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_58_0_2_RELEASE/mobile/android/base/java/org/mozilla/gecko/IntentHelper.java#L578
+    //              Own runs of 2026-12-25 on emulators (Android 9 and 14), not published
+    if (!canOpenIntent() || isFirefoxAndroid('79.0') || (isFirefoxAndroid() && isOlder(PlatformKit.browser.version, '61.0'))) return false;
 
     // Browser:     Chromium browsers on Android (Chrome from 110)
     // Version:     Android "10", as in "Android 10; K"
     // Bug:         They write this 10 on every phone, so refusing it would refuse a newer Android as well.
-    // Rationale:   Taken for unknown, and an unknown version passes, as in isOlder. Firefox always writes the real one, also where web-platform-kit reads it behind "Desktop site". web-platform-kit replaces it with the version of the Client Hints a moment after the page has loaded, and a real Android 10 is "10.0.0" from then on. A plain http page has no Client Hints, so it stays 10 there. A user agent with a model in place of the K is taken at its word.
+    // Rationale:   Taken for unknown, and an unknown version passes, as in isOlder. Firefox 61–68 writes the real one, also where web-platform-kit reads it behind "Desktop site". web-platform-kit replaces it with the version of the Client Hints a moment after the page has loaded, and a real Android 10 is "10.0.0" from then on. A plain http page has no Client Hints, so it stays 10 there. A user agent with a model in place of the K is taken at its word.
     // Sources:     https://www.chromium.org/updates/ua-reduction/
     //              web-platform-kit 0.0.8, JSDoc of `ready`
     if (version === '10' && PlatformKit.browser.name !== 'firefox' && !/android 10(?!; k\b)/i.test(PlatformKit.userAgent)) return true;
@@ -2306,6 +2430,7 @@ function parseIntentURL(intent: string): IntentInfo {
         try {
             fallback = decodeURIComponent(fallback);
         } catch (_: unknown) {
+            fallback = decodeASCII(fallback);   // A page whose address is not in UTF-8.
         }
 
         if (/^https?:\/\//i.test(fallback)) parsed.fallback = fallback;

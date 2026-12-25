@@ -157,6 +157,130 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
         report('a given intent is left alone', attempts[0].url, own);
     }
 
+    // Firefox for Android opens the fallback of an intent although the app is installed (79+), and its question leaves the page running:
+    // so no web fallback inside the intent, and after an intent neither its own scheme nor, up to 110 where the package is named without a fallback, `market://`.
+    {
+        const PLAY = 'https://play.google.com/store/apps/details?id=com.example.app';
+        const PLAY_KEY = 'S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.example.app';
+        const WEB = 'https://example.com/get';
+        const WEB_KEY = 'S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fget;';
+        const intent = (tail) => 'intent://open#Intent;scheme=myapp;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;' + tail + 'end';
+        const NAMED = intent('package=com.example.app;');
+        const BARE = intent('');
+        const SCHEME = 'myapp://open';
+        const MARKET = 'market://details?id=com.example.app';
+        const app = {scheme: SCHEME, packageName: 'com.example.app'};
+        const stores = {allowAppStore: true, allowWebStore: true};
+        const given = (tail) => 'intent://open#Intent;scheme=myapp;' + tail + 'end';
+        const NO_DATA = 'intent:#Intent;action=com.example.OPEN;end';
+        const HTTPS = 'intent://example.com/w#Intent;scheme=https;package=com.example.app;' + WEB_KEY + 'end';
+        const BROKEN = given('package=com.example.app;S.browser_fallback_url=https%3A%2F%2Fexample.com%2F%B0%A1;');
+        const calls = {
+            web: {...app, fallback: WEB},
+            'web and stores': {...app, ...stores, fallback: WEB},
+            stores: {...app, ...stores},
+            'Play app': {...app, allowAppStore: true},
+            'stores, storeParams': {...app, ...stores, storeParams: {referrer: 'a'}},
+            none: app,
+            'function': {...app, fallback() {}},
+            'scheme without //': {scheme: 'myapp:'},
+            'https scheme, web': {scheme: 'https://example.com/w', packageName: 'com.example.app', fallback: WEB},
+            'own, web': {intent: given('package=com.example.app;S.a=1;' + WEB_KEY)},
+            'own, Play page': {intent: given('package=com.example.app;' + PLAY_KEY + ';')},
+            'own, stores': {intent: given('S.a=1;'), packageName: 'com.example.app', ...stores},
+            'own with package, stores': {intent: given('package=com.example.app;'), ...stores},
+            'own, another scheme': {intent: given(''), scheme: 'older://open'},
+            'own, another action': {intent: given('action=com.example.OPEN;')},
+            'own without data': {intent: NO_DATA, scheme: SCHEME},
+            'own without data, with a package': {intent: 'intent:#Intent;action=com.example.OPEN;package=com.example.app;end'},
+            'own, data without //': {intent: 'intent:profile/42#Intent;package=com.example.app;end'},
+            'own, upper-case scheme': {intent: 'intent://open#Intent;scheme=MyApp;end'},
+            'own, a type': {intent: given('type=text/plain;')},
+            'own, Play page with a referrer': {intent: given('package=com.example.app;' + PLAY_KEY + '%26referrer%3Da;')},
+            'own, a fallback beside it': {intent: given('package=com.example.app;' + WEB_KEY), fallback: 'https://example.com/other'},
+            'own, web, a semicolon at the end': {intent: given(WEB_KEY) + ';'},
+            'own, https': {intent: HTTPS},
+            'own, https, beside an app scheme': {intent: HTTPS, scheme: SCHEME},
+            'own, fallback not in UTF-8': {intent: BROKEN},
+            'own, a package in the path': {intent: 'intent://open;package=a#Intent;scheme=myapp;end', packageName: 'com.example.app', allowAppStore: true},
+            'own, an extra Android may refuse': {intent: given('i.n=abc;')},
+            'own without data, with another fallback': {intent: 'intent:#Intent;action=com.example.OPEN;S.browser_fallback_url=other%3A%2F%2Fopen;end', scheme: SCHEME},
+            'upper-case scheme, web': {...app, scheme: 'MyApp://open', fallback: WEB},
+            'stores, empty storeParams': {...app, ...stores, storeParams: {}},
+            'https scheme, storeParams': {scheme: 'https://example.com/w', packageName: 'com.example.app', allowAppStore: true, storeParams: {referrer: 'a'}},
+            'no intent': {...app, ...stores, allowIntent: false},
+        };
+        const W = 'https://example.com/w';
+        const EUC_KR = 'https://example.com/%B0%A1';
+        const DATA = {path: 'myapp://open;package=a', extra: given('i.n=abc;')};
+        const W_INTENT = 'intent://example.com/w#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;package=com.example.app;';
+        const scheme = {
+            web: [SCHEME, WEB], 'web and stores': [SCHEME, WEB], stores: [SCHEME, MARKET, PLAY], 'Play app': [SCHEME, MARKET], 'stores, storeParams': [SCHEME, MARKET + '&referrer=a', PLAY + '&referrer=a'],
+            none: [SCHEME], 'function': [SCHEME], 'scheme without //': ['myapp:'], 'https scheme, web': ['https://example.com/w', WEB], 'own, web': [SCHEME, WEB], 'own, Play page': [SCHEME, PLAY],
+            'own, stores': [SCHEME, MARKET, PLAY], 'own with package, stores': [SCHEME, MARKET, PLAY], 'own, another scheme': ['older://open'], 'own, another action': [SCHEME], 'own without data': [SCHEME],
+            'own without data, with a package': [], 'own, data without //': [], 'own, upper-case scheme': ['MyApp://open'], 'own, a type': [SCHEME],
+            'own, Play page with a referrer': [SCHEME, PLAY + '&referrer=a'], 'own, a fallback beside it': [SCHEME, 'https://example.com/other'],
+            'stores, empty storeParams': [SCHEME, MARKET, PLAY], 'https scheme, storeParams': [W, MARKET + '&referrer=a'],
+            'own, https': ['https://example.com/w', WEB], 'own, web, a semicolon at the end': [SCHEME, WEB], 'own, https, beside an app scheme': [SCHEME, WEB], 'own, fallback not in UTF-8': [SCHEME, EUC_KR],
+            'own, a package in the path': [DATA.path, MARKET], 'own, an extra Android may refuse': [SCHEME], 'own without data, with another fallback': [SCHEME], 'upper-case scheme, web': ['MyApp://open', WEB],
+            'no intent': [SCHEME, MARKET, PLAY],
+        };
+        const fenix = {
+            ...scheme, stores: [NAMED, PLAY], 'Play app': [NAMED], 'stores, storeParams': [BARE, MARKET + '&referrer=a', PLAY + '&referrer=a'], none: [BARE], 'function': [BARE],
+            'scheme without //': ['intent:#Intent;scheme=myapp;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end'],
+            'https scheme, web': ['intent://example.com/w#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;package=com.example.app;' + WEB_KEY + 'end', 'https://example.com/w', WEB],
+            'own, web': [given('S.a=1;'), WEB], 'own, Play page': [given('package=com.example.app;'), PLAY],
+            'own, stores': [given('S.a=1;'), MARKET, PLAY], 'own with package, stores': [given('package=com.example.app;'), PLAY], 'own, another scheme': [given(''), 'older://open'],
+            'own, another action': [given('action=com.example.OPEN;'), SCHEME], 'own, https': [HTTPS, 'https://example.com/w', WEB], 'own, web, a semicolon at the end': [given('') + ';', WEB], 'own, https, beside an app scheme': [SCHEME, WEB], 'own, fallback not in UTF-8': [given(''), EUC_KR],
+            'own, a package in the path': [calls['own, a package in the path'].intent, MARKET], 'own, an extra Android may refuse': [DATA.extra, SCHEME], 'own without data, with another fallback': [calls['own without data, with another fallback'].intent, SCHEME],
+            'upper-case scheme, web': [BARE.replace('myapp', 'MyApp'), 'MyApp://open', WEB],
+            'own without data': [NO_DATA, SCHEME], 'own without data, with a package': [calls['own without data, with a package'].intent], 'own, data without //': [calls['own, data without //'].intent],
+            'own, upper-case scheme': [calls['own, upper-case scheme'].intent, 'MyApp://open'], 'own, a type': [calls['own, a type'].intent, SCHEME],
+            'own, Play page with a referrer': [given(''), PLAY + '&referrer=a'], 'own, a fallback beside it': [given(''), 'https://example.com/other'],
+            'stores, empty storeParams': [NAMED, PLAY], 'https scheme, storeParams': [W_INTENT + 'end', W],
+        };
+        // From 111 a `market://` fired while Firefox asks is dropped, so it is always there.
+        const asks = {
+            ...fenix, stores: [NAMED, MARKET, PLAY], 'Play app': [NAMED, MARKET], 'own with package, stores': [given('package=com.example.app;'), MARKET, PLAY], 'stores, empty storeParams': [NAMED, MARKET, PLAY],
+            'https scheme, storeParams': [W_INTENT + 'end', W, MARKET + '&referrer=a'],
+        };
+        const PLAY_PARAMS = 'package=com.example.app;' + PLAY_KEY + '%26referrer%3Da;';
+        const fennec = {
+            ...fenix, web: [intent('package=com.example.app;' + WEB_KEY), WEB], 'web and stores': [intent('package=com.example.app;' + WEB_KEY), WEB],
+            'stores, storeParams': [intent(PLAY_PARAMS), MARKET + '&referrer=a', PLAY + '&referrer=a'], 'https scheme, storeParams': [W_INTENT + PLAY_PARAMS.replace('package=com.example.app;', '') + 'end', W, MARKET + '&referrer=a'],
+        };
+        for (const name of ['own, web', 'own, Play page', 'own, Play page with a referrer', 'own, a fallback beside it', 'own, fallback not in UTF-8', 'own, web, a semicolon at the end']) fennec[name] = [calls[name].intent, fenix[name][1]];
+        // 59-68 show an error page for the second address, so an intent with another address than the scheme is left out.
+        const mid = {...fennec};
+        for (const name of ['own, another scheme', 'own, another action', 'own without data', 'own, upper-case scheme', 'own, a type', 'own, https, beside an app scheme', 'own, an extra Android may refuse', 'own without data, with another fallback', 'upper-case scheme, web']) mid[name] = scheme[name];
+        const crash = {
+            ...fennec, 'own without data': [SCHEME], 'own without data, with another fallback': [SCHEME], 'own, https, beside an app scheme': [HTTPS, SCHEME, WEB],
+            'upper-case scheme, web': [intent('package=com.example.app;' + WEB_KEY).replace('myapp', 'MyApp'), 'MyApp://open', WEB],
+        };
+        const OLDEST = intent('package=com.example.app;' + PLAY_KEY + ';');
+        const oldest = {...crash, stores: [OLDEST, MARKET, PLAY], 'stores, empty storeParams': [OLDEST, MARKET, PLAY], 'Play app': [OLDEST, MARKET]};
+        for (const [version, opens, expected] of [['40.0', false, scheme], ['41.0', true, oldest], ['43.0', true, oldest], ['44.0', true, crash], ['58.0', true, crash], ['59.0', true, mid], ['60.0', true, mid], ['61.0', true, mid], ['68.0', true, mid], ['79.0', true, fenix],
+            ['80.0', false, scheme], ['81.0', false, scheme], ['82.0', true, fenix], ['95.0', true, fenix], ['96.0', true, fenix], ['106.0', true, fenix], ['107.0', true, fenix], ['110.0', true, fenix], ['111.0', true, asks], ['132.0', true, asks], ['133.0', true, asks],
+            ['134.0', true, asks], ['135.0', true, asks], ['162.0', true, asks]]) {
+            const ua = 'Mozilla/5.0 (Android 10; Mobile; rv:' + version + ') Gecko/' + version + ' Firefox/' + version;
+            report('Firefox for Android ' + version + ', canOpenIntent', load(ua).kit.utils.canOpenIntent, opens);
+            for (const name of Object.keys(calls)) {
+                const {kit, fired} = load(ua);
+                await run((onAttempt) => kit.app({android: {...calls[name], timeout: 20}, onAttempt}));
+                report('Firefox for Android ' + version + ', ' + name, fired, expected[name]);
+            }
+        }
+
+        // From 111 Firefox asks in every tab, so the default wait is 2 s there. A wait of the caller is kept.
+        for (const [version, timeout, waits] of [['110.0', undefined, 1000], ['111.0', undefined, 2000], ['111.0', 1000, 1000]]) {
+            const {kit} = load('Mozilla/5.0 (Android 10; Mobile; rv:' + version + ') Gecko/' + version + ' Firefox/' + version);
+            const from = Date.now();
+            await run(() => kit.app({android: {scheme: SCHEME, timeout}}));
+            const took = (Date.now() - from) * 10;
+            report('Firefox for Android ' + version + ', wait of ' + waits + ' ms', took >= waits - 50 && took < waits + 700, true);
+        }
+    }
+
     // Schemes without `//`, both ways.
     for (const [scheme, intent] of [['spotify:track:42', 'intent:track:42#Intent;scheme=spotify;'], ['myapp://', 'intent://#Intent;scheme=myapp;'], ['myapp:', 'intent:#Intent;scheme=myapp;'], ['myapp://a?u=https://b.c/d', 'intent://a?u=https://b.c/d#Intent;scheme=myapp;']]) {
         const {kit} = load(UA.android);
@@ -312,15 +436,18 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
         // "Desktop site": the page's user agent is a desktop's, a shared worker still has the browser's own.
         const desktopSite = (original) => ({globals: {orientation: 0, Blob: function () {}, URL: {createObjectURL: () => 'blob:x', revokeObjectURL() {}}, SharedWorker: function () { const port = this.port = {}; setTimeout(() => port.onmessage({data: {userAgent: original}}), 1); }}});
         const FIREFOX_DESKTOP_SITE = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0';
-        const FIREFOX = (version) => 'Mozilla/5.0 (Android ' + version + '; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0';
+        const FIREFOX = (version, firefox = '140.0') => 'Mozilla/5.0 (Android ' + version + '; Mobile; rv:' + firefox + ') Gecko/' + firefox + ' Firefox/' + firefox;
         for (const [name, ua, options, expected] of [
             ['Android 9', phone('9; Pixel 2'), {}, [false, false]], ['Android 10 with a model', phone('10; SM-G981B'), {}, [false, false]], ['Android 12 Pixel', phone('12; Pixel 6'), {}, [false, false]],
             ['Android 13 Galaxy', phone('13; SM-S911B'), {}, [false, false]], ['Android 13 Pixel', phone('13; Pixel 7'), {}, [true, true]], ['Android 13 Pixel 4a (5G)', phone('13; Pixel 4a (5G)'), {}, [true, true]],
             ['Android 13 Pixel 4', phone('13; Pixel 4'), {}, [false, false]], ['Android 13 Pixel 4 XL', phone('13; Pixel 4 XL'), {}, [false, false]],
             ['Android 13 Pixel web view', phone('13; Pixel 7 Build/TQ2A.230305.008; wv'), {}, [true, true]], ['Android 13 Galaxy web view', phone('13; SM-S911B Build/TP1A.220624.014; wv'), {}, [false, false]],
             ['Android 14', phone('14; Pixel 8'), {}, [true, true]], ['Android 17', phone('17; Pixel 11'), {}, [true, true]],
-            ['Firefox on Android 10', FIREFOX(10), {}, [false, false]], ['Firefox on Android 13', FIREFOX(13), {}, [false, false]], ['Firefox on Android 14', FIREFOX(14), {}, [true, true]],
-            ['Firefox "Desktop site" on Android 10', FIREFOX_DESKTOP_SITE, desktopSite(FIREFOX(10)), [true, false]], ['Firefox "Desktop site" on Android 14', FIREFOX_DESKTOP_SITE, desktopSite(FIREFOX(14)), [true, true]],
+            ['Firefox on Android 10', FIREFOX(10), {}, [false, false]], ['Firefox on Android 13', FIREFOX(13), {}, [false, false]], ['Firefox on Android 14', FIREFOX(14), {}, [false, false]],
+            ['Firefox 68 on Android 10', FIREFOX(10, '68.0'), {}, [false, false]], ['Firefox 68 on Android 13', FIREFOX(13, '68.0'), {}, [false, false]], ['Firefox 60 on Android 14', FIREFOX(14, '60.0'), {}, [false, false]], ['Firefox 61 on Android 14', FIREFOX(14, '61.0'), {}, [true, true]],
+            ['Firefox 68 on Android 14', FIREFOX(14, '68.0'), {}, [true, true]], ['Firefox 79 on Android 14', FIREFOX(14, '79.0'), {}, [false, false]],
+            ['Firefox 68 "Desktop site" on Android 10', FIREFOX_DESKTOP_SITE.replace(/140/g, '68'), desktopSite(FIREFOX(10, '68.0')), [true, false]],
+            ['Firefox "Desktop site" on Android 10', FIREFOX_DESKTOP_SITE, desktopSite(FIREFOX(10)), [false, false]], ['Firefox "Desktop site" on Android 14', FIREFOX_DESKTOP_SITE, desktopSite(FIREFOX(14)), [false, false]],
             ['Android 13 Pixel, a language before the model', phone('13; en-US; Pixel 7 Build/TQ2A.230305.008'), {}, [true, true]], ['Android 13 Galaxy, a language before the model', phone('13; en; SM-S911B Build/TP1A.220624.014'), {}, [false, false]],
             ['"Android 10; K" without hints', REDUCED, {}, [true, true]], ['"Android 10; K; wv" without hints', phone('10; K; wv'), {}, [true, true]],
             ['"Android 10; KFTRWI", a Fire tablet', phone('10; KFTRWI'), {}, [false, false]],
@@ -376,7 +503,7 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
             ['Vivo 14', REDUCED, hints('14.0.0', 'V2318'), 'general'], ['Vivo 15', REDUCED, hints('15.0.0', 'V2437'), 'general'], ['Vivo 16', REDUCED, hints('16.0.0', 'V2545'), 'language storage'], ['Vivo 17', REDUCED, hints('17.0.0', 'V2545'), ''],
             ['Xiaomi 14', REDUCED, hints('14.0.0', '2312DRA50I'), 'accounts'], ['Xiaomi 16', REDUCED, hints('16.0.0', '25098RA98I'), 'accounts'], ['Xiaomi 17', REDUCED, hints('17.0.0', '25098RA98I'), ''],
             ['Pixel 14', REDUCED, hints('14.0.0', 'Pixel 8'), ''], ['Galaxy 17', REDUCED, hints('17.0.0', 'SM-S931B'), ''], ['moto 14', REDUCED, hints('14.0.0', 'motorola edge 50 fusion'), ''], ['no model, 14', REDUCED, hints('14.0.0', ''), ''],
-            ['Android 13 Galaxy', phone('13; SM-S911B'), {}, 'all'], ['Firefox on Android 14', FIREFOX(14), {}, ''], ['iOS', UA.ios, {}, 'all'], ['Windows', UA.windows, {}, ''], ['macOS 13', MACOS('13.2'), {}, ''],
+            ['Android 13 Galaxy', phone('13; SM-S911B'), {}, 'all'], ['Firefox on Android 14', FIREFOX(14), {}, 'all'], ['iOS', UA.ios, {}, 'all'], ['Windows', UA.windows, {}, ''], ['macOS 13', MACOS('13.2'), {}, ''],
         ]) {
             const panes = await Promise.all(Object.values(load(ua, options).kit.SettingType).map(async (type) => {
                 const {kit, fired} = load(ua, options);
@@ -412,8 +539,8 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
         report('half an emoji', fired, ['sms:1?body=ok%20%EF%BF%BD', 'mailto:?subject=%EF%BF%BD&body=%F0%9F%98%80']);
     }
 
-    // The same URL in a hidden iframe: never in Blink on Android, where it closes the
-    // "Leave Incognito mode?" prompt and opens the app twice from a WebView.
+    // The same URL in a hidden iframe: never in Blink on Android, where it closes the "Leave Incognito mode?" prompt
+    // and opens the app twice from a WebView, and never in Firefox for Android, where it opens the app twice or crashes the browser.
     {
         const chrome = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36';
         const cases = [
@@ -422,7 +549,8 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
             ['Chrome 27 (WebKit)', 'Mozilla/5.0 (Linux; Android 4.2.2; Nexus 4 Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/27.0.1453.90 Mobile Safari/537.36', true],
             ['Samsung Internet', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/28.0 Chrome/130.0.0.0 Mobile Safari/537.36', false],
             ['Android WebView', 'Mozilla/5.0 (Linux; Android 14; Pixel 2 Build/UE1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/133.0.0.0 Mobile Safari/537.36', false],
-            ['Firefox for Android', 'Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0', true],
+            ['Firefox for Android', 'Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0', false],
+            ['Firefox for Android 68', 'Mozilla/5.0 (Android 10; Mobile; rv:68.0) Gecko/68.0 Firefox/68.0', false],
             ['Android 4.1 browser', 'Mozilla/5.0 (Linux; U; Android 4.1.2; en-us; GT-I9300 Build/JZO54K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30', true],
             ['iOS Safari', UA.ios, true],
             ['Windows', UA.windows, true],

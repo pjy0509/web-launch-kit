@@ -135,6 +135,7 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 | macOS | `scheme` → `fallback` → `macappstore://` → Mac App Store page |
 
 - A candidate is tried only when given and when the environment can open it (`canOpenIntent`, `canOpenUniversal`, and the in-app browsers under [Browser support](#browser-support)).
+- Firefox for Android skips some of them after an `intent`: see [Android intents](#android-intents).
 - The native store needs `allowAppStore: true` and the store page `allowWebStore: true`; both are off by default. Both also need the store id: `packageName` (Android), `trackId` or `bundleId` (iOS, macOS), `productId` or `packageFamilyName` (Windows).
 - An http(s) `fallback` replaces the page and resolves at once. The store candidates after it do not run: to reach the store, leave `fallback` out or pass a function.
 - A function `fallback` is called, and a promise it returns is waited for. `app()` then resolves `'fallback'`; a throw or a rejection moves on to the store.
@@ -156,7 +157,7 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 | `allowWebStore` | all | Try the store page (default `false`) |
 | `allowIntent` | Android | `false` drops the `intent://` candidate (default `true`) |
 | `assumeAllowedInApp` | Android, iOS | `true` keeps the scheme, universal link and native store in Weibo · for Weibo's partner apps |
-| `timeout` | all | Wait per candidate in ms · default Android 1000, iOS 2000, Windows and macOS 750 |
+| `timeout` | all | Wait per candidate in ms · default Android 1000 (Firefox from 111: 2000), iOS 2000, Windows and macOS 750 |
 | `language` | all | Store page language |
 | `country` | all | Store page country (ISO 3166 alpha-2) |
 | `storeParams` | all | Query parameters added to every store URL |
@@ -176,7 +177,15 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
   | function, other URL | any | none | none |
 
 - When the app is missing, the browser opens `S.browser_fallback_url` itself during the first candidate, and the later candidates never run. With `package=` alone it opens Google Play. A WebView does not open the fallback by itself, so the later candidates run there.
-- Without `package=`, any app that handles the same scheme can open. Where other apps share the scheme, pass an http(s) `fallback`: the intent then opens only the app of `packageName`. Where `intent://` does not work, and in a WebView, the bare `scheme` is still tried.
+- Without `package=`, any app that handles the same scheme can open. Where other apps share the scheme, pass an http(s) `fallback`: the intent then opens only the app of `packageName` (not in Firefox from 79). Where `intent://` does not work, and in a WebView, the bare `scheme` is still tried.
+- Firefox for Android differs:
+  - **`fallback`**: from 79 an http(s) `fallback` is not put into an intent for an app address. The app is tried first and the `fallback` after it, so another app with the same scheme can open. A web address as `scheme` still carries it in its intent, and up to 134 the `fallback` then opens by default although the app is installed.
+  - **Google Play**: where the app is missing, Firefox opens the Google Play app by itself for `package=` (except 133), without `storeParams`. So the built intent carries the Google Play page only up to 43, and with `storeParams` up to 68. From 79 an intent with `storeParams` has no `package=`, and `market://` and the store page carry them. A web address as `scheme` keeps its `package=`, so they can get lost there.
+  - **`allowAppStore` alone** can open nothing: from 44 where the app and the Google Play app are both missing, and in 82–116 where the installed app does not take the address. Add `allowWebStore` for these.
+  - **Private tabs of 44–110**: a `market://` that follows an app address is asked for instead of the app, and agreeing then opens Google Play although the app is installed. This happens, for example, with `storeParams`, with `allowIntent: false`, after a given `intent` without `package=`, and in 80 and 81. While "Open links in apps" is on, 79–110 ask for the Google Play page of `allowWebStore` in the same way.
+  - **A given `intent`**: from 79 one with an http(s) `S.browser_fallback_url` loses it together with its `package=`, and that page runs as the `fallback` unless one is given. `package=` stays where the page is just that app's Google Play page. A web address is not changed.
+  - **`intent` beside a `scheme`**: if both are the same app address, the `scheme` is not tried after the intent. If they differ, in the address or by an `action` of the intent, 59–68 try the app `scheme` without the intent. From 79 the same holds for an intent for a web address with an http(s) `S.browser_fallback_url`.
+  - **A given `intent` without data** (`intent:#Intent;action=…;end`) opens no app from 79. To 60 it is not tried unless it has a `package=` or an http(s) fallback: Firefox crashes where no app takes it.
 - With `allowIntent: false` the candidates run in order: `scheme`, `fallback`, the store. A given `intent` is dropped too; the scheme, package and fallback parsed from it are still used.
 
 ### How a candidate is judged
@@ -224,7 +233,7 @@ flowchart TD
     anchor --> web
     assign --> web{"http(s) fallback or store page?"}
     web -->|yes| resolved
-    web -->|no| plain{"Cordova, universal link or Chromium on Android?"}
+    web -->|no| plain{"Cordova, universal link, or Chromium or Firefox on Android?"}
     plain -->|no| iframe["Hidden iframe with the URL, removed after 500 ms"]
     plain -->|yes| left
     iframe --> left{"Page hidden, blurred or pagehide within timeout?"}
@@ -271,7 +280,7 @@ flowchart TD
 
 - `language` and `country` apply to the store page only.
 - The country is `country` when it is an alpha-2 code, else the region of `language` (`ko-KR` → `KR`) or its likely region (`ko` → `KR`, from web-locale-kit's `maximize`). Without either, the country is left out. `KOR` and `419` are not used.
-- `storeParams` are URL-encoded and added to the native store URL, the store page and the Google Play page inside a built intent. The intent's `package=` is never changed.
+- `storeParams` are URL-encoded and added to the native store URL, the store page and the Google Play page inside a built intent.
 - `storeParams` names are sent as given. Each store has its own: Google Play `referrer`, App Store `ct` and `pt`, Microsoft Store `cid`.
 
 ```js
@@ -456,6 +465,7 @@ if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
 - Up to 0.0.15 `canOpenSetting` was a value without parentheses, and `setting()` without a `type` opened `General`. In JavaScript, `if (LaunchKit.utils.canOpenSetting)` without the call is now always true.
 - Android tries the pane, then the general settings. `Storage` tries `DEVICE_INFO_SETTINGS` ("About device") last.
 - Android opens settings from a browser from Android 14, and on Pixel phones from the March 2023 build of Android 13. `canOpenSetting()` is `false` below 13. On 13 it is `true` for Pixel phones only, and `false` for a Pixel 4, a Pixel 4 XL, and where the model is not told: in Firefox and in Chrome's "Desktop site". A Pixel on 13 with an older build opens nothing, though it is `true` there.
+- Firefox for Android opens settings panes in 61–68 only.
 - Chrome from 110 and most browsers built on it tell the Android version and the phone's model a moment after the page loads, and never on a plain http page. Until then `canOpenSetting()` is `true` for every pane, below Android 13 too. Call it when the user taps.
 - Each URL waits 750 ms. `setting()` rejects with an `Error` where `canOpenSetting()` is `false` for the same `type`, and when no URL opens.
 - Safari, Firefox and, on a plain http page, Chromium browsers report every macOS from 10.15 as 10.15. They get the last column.
@@ -473,7 +483,7 @@ Some makers close a pane to browsers. The kit knows the phone by its model name 
 
 On Vivo with Android 16 and on Xiaomi with Android 14–16, `General` opens, and leads to the closed pane.
 
-Firefox, Chrome's "Desktop site" and Chrome from 110 on a plain http page do not tell the model, and older phones of these makers have other names. There `canOpenSetting()` is `true` for a closed pane too, and the kit tries the pane first on Android 14 and later. For the URLs after the first, Chrome asks "Continue to Settings?" and `setting()` rejects before the user answers.
+Firefox 61–68, Chrome's "Desktop site" and Chrome from 110 on a plain http page do not tell the model, and older phones of these makers have other names. There `canOpenSetting()` is `true` for a closed pane too, and the kit tries the pane first on Android 14 and later. For the URLs after the first, Chrome asks "Continue to Settings?" and `setting()` rejects before the user answers.
 
 ## Escaping in-app browsers
 
@@ -543,7 +553,8 @@ Runs down to **IE 9**. Every method returns a `Promise`. IE 9–11 need a `Promi
 | OS not detected, or Linux (ChromeOS, Tizen, webOS, …) | `app()` rejects `unsupported-os` · `map()` tries the fallback only · `setting()` rejects · `tel:`, `sms:`, `mailto:` still open |
 | iOS below 9 | No universal links |
 | iOS | No settings panes |
-| Android Firefox below 41, 59–68, 80–81, 96–106 · Opera below 14 | No `intent://` |
+| Android Firefox below 41, 80, 81 · Opera below 14 | No `intent://` |
+| Android Firefox | It asks before it opens an app: in private tabs from 44, and from 111 in every tab unless "Open links in apps" is set to "Always". The page is not told, so after `timeout` the fallback or the Play page loads behind the question, and an installed app still opens from it. `app()` has settled by then, with `all-failed` where there is neither · Settings panes in 61–68 only |
 | Android WeChat, QQ, Qzone, Baidu | No `intent://`, scheme or `market://` |
 | Android Facebook, Messenger, Instagram, TikTok, and user agents with `ultralite app_version/` | No `intent://` |
 | iOS WeChat | No scheme or `itms-apps://` · universal links from WeChat 7.0.5 |

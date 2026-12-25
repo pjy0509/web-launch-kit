@@ -135,6 +135,7 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 | macOS | `scheme` → `fallback` → `macappstore://` → Mac App Store 페이지 |
 
 - 후보는 지정했고 현재 환경에서 열 수 있을 때만 시도합니다(`canOpenIntent`, `canOpenUniversal`, [브라우저 지원](#브라우저-지원)의 인앱 브라우저).
+- 안드로이드 Firefox는 `intent` 뒤의 일부 후보를 건너뜁니다([안드로이드 intent](#안드로이드-intent) 참고).
 - 네이티브 스토어에는 `allowAppStore: true`, 스토어 페이지에는 `allowWebStore: true`가 필요합니다. 두 옵션의 기본값은 꺼짐입니다. 두 후보 모두 스토어 ID도 필요합니다: `packageName`(안드로이드), `trackId` 또는 `bundleId`(iOS, macOS), `productId` 또는 `packageFamilyName`(Windows).
 - http(s) `fallback`은 페이지를 교체하고 바로 이행됩니다. 뒤의 스토어 후보는 실행되지 않습니다. 스토어까지 시도하려면 `fallback`을 지정하지 않거나 함수로 지정합니다.
 - 함수 `fallback`은 호출되고, 반환한 Promise는 끝날 때까지 기다립니다. 정상적으로 끝나면 `'fallback'`으로 이행되고, 예외가 발생하거나 Promise가 거부되면 스토어 후보를 시도합니다.
@@ -156,7 +157,7 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 | `allowWebStore` | 전체 | 스토어 페이지 시도(기본값 `false`) |
 | `allowIntent` | 안드로이드 | `false`면 `intent://` 후보 제외(기본값 `true`) |
 | `assumeAllowedInApp` | 안드로이드, iOS | `true`면 웨이보에서 스킴, 유니버설 링크, 네이티브 스토어 유지 · 웨이보 파트너 앱용 |
-| `timeout` | 전체 | 후보별 대기 시간(ms) · 기본값 안드로이드 1000, iOS 2000, Windows·macOS 750 |
+| `timeout` | 전체 | 후보별 대기 시간(ms) · 기본값 안드로이드 1000(Firefox 111 이상은 2000), iOS 2000, Windows·macOS 750 |
 | `language` | 전체 | 스토어 페이지 언어 |
 | `country` | 전체 | 스토어 페이지 국가(ISO 3166 alpha-2) |
 | `storeParams` | 전체 | 모든 스토어 URL에 추가할 쿼리 파라미터 |
@@ -176,7 +177,15 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
   | 함수, 기타 URL | 무관 | 없음 | 없음 |
 
 - 앱이 없으면 브라우저가 첫 후보 안에서 `S.browser_fallback_url`을 직접 엽니다. 뒤의 후보는 실행되지 않습니다. `package=`만 있으면 Google Play를 엽니다. 웹뷰는 폴백을 직접 열지 않으므로 뒤의 후보도 실행합니다.
-- `package=`가 없으면 같은 스킴을 처리하는 다른 앱이 열릴 수 있습니다. 스킴이 겹칠 수 있으면 `fallback`에 http(s) URL을 지정합니다. 그러면 인텐트는 `packageName`의 앱만 엽니다. `intent://`가 동작하지 않는 환경과 웹뷰에서는 `scheme`도 시도합니다.
+- `package=`가 없으면 같은 스킴을 처리하는 다른 앱이 열릴 수 있습니다. 스킴이 겹칠 수 있으면 `fallback`에 http(s) URL을 지정합니다. 그러면 인텐트는 `packageName`의 앱만 엽니다(Firefox 79 이상은 제외). `intent://`가 동작하지 않는 환경과 웹뷰에서는 `scheme`도 시도합니다.
+- 안드로이드 Firefox는 다르게 동작합니다.
+  - **`fallback`**: 79부터는 앱 주소의 intent에 http(s) `fallback`을 넣지 않습니다. 앱을 먼저 시도하고 이어서 `fallback`을 열므로, 같은 스킴을 처리하는 다른 앱이 열릴 수 있습니다. `scheme`이 웹 주소이면 intent에 그대로 넣습니다. 이때 134까지는 기본 설정에서 앱이 설치돼 있어도 `fallback`이 열립니다.
+  - **Google Play**: 앱이 없으면 Firefox가 `package=`만으로 Google Play 앱을 직접 열며(133은 제외), `storeParams`는 전달되지 않습니다. 그래서 생성한 intent에는 43까지만 Google Play 페이지를 넣고, `storeParams`를 지정하면 68까지 넣습니다. 79부터는 `storeParams`를 지정하면 `package=`를 빼고 `market://`와 스토어 페이지로 전달합니다. `scheme`이 웹 주소이면 `package=`를 남기므로 전달되지 않을 수 있습니다.
+  - **`allowAppStore`만 지정**하면 아무것도 열리지 않을 수 있습니다. 44부터는 앱과 Google Play 앱이 모두 없을 때, 82–116에서는 설치된 앱이 해당 주소를 처리하지 못할 때입니다. 이런 경우까지 처리하려면 `allowWebStore`도 지정합니다.
+  - **44–110의 사생활 보호 탭**: 앱 주소 다음에 `market://`가 뒤따르면 앱 대신 Google Play를 열지 묻습니다. 여기서 동의하면 앱이 설치돼 있어도 Google Play가 열립니다. 예를 들어 `storeParams`를 지정한 경우, `allowIntent: false`인 경우, 직접 지정한 `intent`에 `package=`가 없는 경우, 80과 81에서 이렇게 동작합니다. 79–110에서 "앱에서 링크 열기"를 켜면 `allowWebStore`로 여는 Google Play 페이지도 같은 방식으로 묻습니다.
+  - **직접 지정한 `intent`**: 79부터는 http(s) `S.browser_fallback_url`이 있으면 그 폴백과 `package=`를 함께 뺍니다. `fallback`을 따로 지정하지 않았으면 그 페이지를 `fallback`으로 엽니다. 그 페이지가 해당 앱의 Google Play 페이지이면 `package=`는 남깁니다. 웹 주소는 그대로 둡니다.
+  - **`intent`와 `scheme`을 함께 지정**: 둘이 같은 앱 주소이면 intent 다음에 `scheme`을 다시 시도하지 않습니다. 주소가 다르거나 `intent`에 별도의 `action`이 있으면, 59–68에서는 intent를 빼고 앱 `scheme`을 시도합니다. 79부터는 http(s) `S.browser_fallback_url`이 있는 웹 주소 intent도 앱 `scheme`이 있으면 뺍니다.
+  - **데이터가 없는 `intent`**(`intent:#Intent;action=…;end`): 79부터는 앱이 열리지 않습니다. 60까지는 `package=`나 http(s) 폴백이 있을 때만 시도합니다. 열 앱이 없으면 Firefox가 비정상 종료되기 때문입니다.
 - `allowIntent: false`면 후보를 `scheme`, `fallback`, 스토어 순으로 시도합니다. 직접 지정한 `intent`도 제외되지만, `intent`에서 파싱한 스킴·패키지·폴백은 사용합니다.
 
 ### 후보 판정
@@ -224,7 +233,7 @@ flowchart TD
     anchor --> web
     assign --> web{"http(s) fallback 또는 스토어 페이지?"}
     web -->|예| resolved
-    web -->|아니요| plain{"Cordova, 유니버설 링크 또는 Android Chromium?"}
+    web -->|아니요| plain{"Cordova, 유니버설 링크 또는 안드로이드의 Chromium·Firefox?"}
     plain -->|아니요| iframe["URL을 연 숨긴 iframe(500 ms 후 제거)"]
     plain -->|예| left
     iframe --> left{"timeout 안에 숨김, blur, pagehide 발생?"}
@@ -271,7 +280,7 @@ flowchart TD
 
 - `language`와 `country`는 스토어 페이지에만 적용됩니다.
 - 국가는 alpha-2 코드인 `country`이고, 없으면 `language`의 지역(`ko-KR` → `KR`)이나 추정 지역(`ko` → `KR`, web-locale-kit의 `maximize`)입니다. 둘 다 없으면 국가를 생략합니다. `KOR`, `419`는 사용하지 않습니다.
-- `storeParams`는 네이티브 스토어 URL, 스토어 페이지, 생성한 intent 안의 Google Play 페이지에 URL 인코딩해 추가합니다. intent의 `package=`는 바뀌지 않습니다.
+- `storeParams`는 네이티브 스토어 URL, 스토어 페이지, 생성한 intent 안의 Google Play 페이지에 URL 인코딩해 추가합니다.
 - `storeParams`의 이름은 변환하지 않습니다. 스토어마다 이름이 다릅니다: Google Play `referrer`, App Store `ct`·`pt`, Microsoft Store `cid`.
 
 ```js
@@ -456,6 +465,7 @@ if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
 - 0.0.15까지 `canOpenSetting`은 괄호 없이 읽는 값이었고, `type` 없는 `setting()`은 `General`을 열었습니다. JavaScript에서 괄호 없이 쓴 `if (LaunchKit.utils.canOpenSetting)`은 이제 항상 참입니다.
 - 안드로이드는 해당 화면, 일반 설정 순으로 시도합니다. `Storage`는 마지막으로 `DEVICE_INFO_SETTINGS`("About device")도 시도합니다.
 - 브라우저에서 설정을 열 수 있는 버전은 Android 14부터이며, Pixel은 Android 13의 2023년 3월 빌드부터입니다. `canOpenSetting()`은 Android 13 미만에서 `false`이고, 13에서는 Pixel 4와 4 XL을 뺀 Pixel에서만 `true`입니다. 그보다 오래된 빌드의 Pixel은 `true`여도 열리지 않습니다. Firefox와 Chrome의 "데스크톱 사이트" 모드는 모델명을 알려 주지 않아 13에서 `false`입니다.
+- 안드로이드 Firefox에서는 61–68에서만 설정 화면을 열 수 있습니다.
 - Chrome 110 이상과 이를 기반으로 한 대부분의 브라우저에서는 안드로이드 버전과 모델명이 페이지가 열린 직후에 확인되며, http 페이지에서는 확인할 수 없습니다. 확인되기 전에는 Android 13 미만에서도 모든 화면에 대해 `canOpenSetting()`이 `true`이므로 사용자가 탭할 때 호출해야 합니다.
 - URL마다 750 ms를 기다립니다. 같은 `type`에 대해 `canOpenSetting()`이 `false`이거나 어떤 URL도 열리지 않으면 `setting()`은 `Error`로 거부됩니다.
 - Safari와 Firefox, http 페이지의 Chromium 브라우저는 macOS 10.15 이상을 모두 10.15로 표시합니다. 마지막 열의 URL을 사용합니다.
@@ -473,7 +483,7 @@ if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
 
 Vivo(Android 16)와 Xiaomi(Android 14–16)에서는 `General`이 열리며, 막힌 화면은 그 안에서 들어갈 수 있습니다.
 
-Firefox, Chrome의 "데스크톱 사이트" 모드, http 페이지의 Chrome 110 이상에서는 모델명을 알 수 없고, 같은 제조사라도 오래된 기기는 모델명 형식이 다릅니다. 이때는 막힌 화면도 `canOpenSetting()`이 `true`이며, Android 14 이상에서는 원래 화면부터 시도합니다. 두 번째 URL부터는 Chrome이 "Continue to Settings?"라고 묻고, 사용자가 답하기 전에 `setting()`이 거부됩니다.
+Firefox 61–68, Chrome의 "데스크톱 사이트" 모드, http 페이지의 Chrome 110 이상에서는 모델명을 알 수 없고, 같은 제조사라도 오래된 기기는 모델명 형식이 다릅니다. 이때는 막힌 화면도 `canOpenSetting()`이 `true`이며, Android 14 이상에서는 원래 화면부터 시도합니다. 두 번째 URL부터는 Chrome이 "Continue to Settings?"라고 묻고, 사용자가 답하기 전에 `setting()`이 거부됩니다.
 
 ## 인앱 브라우저 탈출
 
@@ -543,7 +553,8 @@ await LaunchKit.app({ ios: { scheme: 'myapp://profile/42' } })
 | OS 감지 실패, Linux(ChromeOS, Tizen, webOS 등) | `app()`은 `unsupported-os`로 거부 · `map()`은 폴백만 시도 · `setting()`은 거부 · `tel:`, `sms:`, `mailto:`는 열림 |
 | iOS 9 미만 | 유니버설 링크 없음 |
 | iOS | 설정 화면 없음 |
-| 안드로이드 Firefox 41 미만, 59–68, 80–81, 96–106 · Opera 14 미만 | `intent://` 없음 |
+| 안드로이드 Firefox 41 미만, 80, 81 · Opera 14 미만 | `intent://` 없음 |
+| 안드로이드 Firefox | 앱을 열기 전에 확인 창 표시(44부터 사생활 보호 탭, 111부터는 "앱에서 링크 열기"가 "항상"이 아니면 모든 탭) · 페이지는 확인 창이 떴는지 알 수 없어 `timeout`이 지나면 확인 창 뒤에서 폴백이나 Play 페이지가 열리며, 설치된 앱은 확인 창에서 계속 열 수 있음 · `app()`은 그 전에 끝나며, 폴백과 Play 페이지가 모두 없으면 `all-failed`로 거부됨 · 설정 화면은 61–68만 |
 | 안드로이드 WeChat, QQ, Qzone, Baidu | `intent://`, 스킴, `market://` 없음 |
 | 안드로이드 Facebook, Messenger, Instagram, TikTok, `ultralite app_version/`이 포함된 사용자 에이전트 | `intent://` 없음 |
 | iOS WeChat | 스킴, `itms-apps://` 없음 · 유니버설 링크는 WeChat 7.0.5부터 |
