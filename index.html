@@ -885,8 +885,8 @@ interface LaunchError extends Error {
     <section>
         <h2>map(options?)</h2>
         <p class="hint">
-            Opens the native map app for this OS &mdash; Apple Maps, Google Maps or the Windows maps
-            handler &mdash; and falls back to Google Maps on the web when none of them answer.
+            Opens the native map app for this OS &mdash; Apple Maps or an Android map app. Where there is
+            none, and for a route on Android, it opens Google Maps on the web.
         </p>
         <div class="panel">
             <pre class="code"><code class="language-typescript">map(options?: MapOptions): Promise&lt;AppOpenedBy&gt;;

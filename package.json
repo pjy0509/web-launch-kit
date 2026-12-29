@@ -73,7 +73,7 @@
     "tslib": "^2.8.1",
     "typescript": "^5.9.3",
     "web-locale-kit": "^0.0.8",
-    "web-platform-kit": "^0.0.8",
+    "web-platform-kit": "^0.0.10",
     "web-event-kit": "^0.0.5"
   }
 }

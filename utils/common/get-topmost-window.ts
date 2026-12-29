@@ -13,3 +13,10 @@ export function getTopmostWindow(): WindowProxy {
 
     return globalLike as unknown as WindowProxy;
 }
+
+// Whether the page around this frame is of another origin, so that getTopmostWindow() is the frame itself.
+export function isTopmostWindowForeign(): boolean {
+    const globalLike: GlobalLike = getGlobal();
+
+    return typeof globalLike.top !== 'undefined' && globalLike.top !== null && globalLike.top !== globalLike.window && globalLike.top !== getTopmostWindow();
+}

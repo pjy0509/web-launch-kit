@@ -48,12 +48,12 @@ export interface DocumentLike extends Document {
     msHidden?: boolean;
 }
 
-// Not in the DOM types: `navigator.webkitTemporaryStorage` of Chromium.
+// `navigator.webkitTemporaryStorage` of Chromium.
 export interface TemporaryStorageLike {
     queryUsageAndQuota(success: (usage: number, quota: number) => void, error: () => void): void;
 }
 
-// Not in the DOM types: an entry of `navigator.getInstalledRelatedApps()`.
+// An entry of `navigator.getInstalledRelatedApps()`.
 export interface RelatedApplicationLike {
     platform?: string;
     id?: string;
@@ -72,11 +72,15 @@ export interface GlobalLike {
     top?: WindowProxy | null;
     localStorage?: Storage;
     sessionStorage?: Storage;
+    indexedDB?: IDBFactory;
+    event?: Event | null;
     fetch?: (input: string) => Promise<Response>;
     XMLHttpRequest?: typeof XMLHttpRequest;
     XDomainRequest?: XDomainRequestConstructor;
     cordova?: CordovaLike;
+    SecurityPolicyViolationEvent?: unknown;
     Map?: MapLikeConstructor;
+    HTMLStyleElement?: typeof HTMLStyleElement;
     showOpenFilePicker?: (options?: unknown) => Promise<FileSystemFileHandle[]>;
     showDirectoryPicker?: (options?: unknown) => Promise<FileSystemDirectoryHandle>;
 
@@ -87,7 +91,7 @@ export function getGlobal(): GlobalLike {
     // Browser:     Internet Explorer; Chrome, Edge, Firefox, Safari and Node before `globalThis`
     // Version:     IE (all), Chrome < 71, Edge < 79, Firefox < 65, Safari < 12.1 (iOS < 12.2), Node < 12
     // Bug:         There is no `globalThis`, so `self`, `window` or Node's `global` is taken.
-    // Rationale:   First versions with `globalThis` by MDN; IE never had it.
+    // Rationale:   First versions with `globalThis` by MDN.
     // Sources:     https://raw.githubusercontent.com/mdn/browser-compat-data/v5.0.0/javascript/builtins/globals.json
     if (typeof globalThis !== 'undefined') return globalThis as unknown as GlobalLike;
     if (typeof self !== 'undefined') return self as unknown as GlobalLike;
