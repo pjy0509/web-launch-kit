@@ -1,5 +1,8 @@
 import {isURL} from "./type-guards";
 
+// A comma or a full-width one. As a character it would read as another on a page that is not UTF-8.
+const SEPARATOR_PATTERN: RegExp = new RegExp('\\s*[,' + String.fromCharCode(0xFF0C) + ']\\s*');
+
 export function stripURL<T>(value: T): (T extends URL ? string : T) {
     return isURL(value) ? value.toString() as T extends URL ? string : T : value as Exclude<T, URL>;
 }
@@ -26,7 +29,7 @@ export function appendURLParameter(url: string, parameter: string): string {
 // `encodeURIComponent` throws on half a surrogate pair (a text cut inside an emoji), so the half becomes U+FFFD.
 function toWellFormed(value: string): string {
     return value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, function (match: string): string {
-        return match.length === 2 ? match : '\uFFFD';
+        return match.length === 2 ? match : String.fromCharCode(0xFFFD);
     });
 }
 
@@ -59,7 +62,7 @@ export function tokenize(string: string): string[] {
     if (string === '') return [];
 
     return string
-        .split(/\s*[,，]\s*/)
+        .split(SEPARATOR_PATTERN)
         .filter(function (string: string): boolean {
             return string !== '';
         });

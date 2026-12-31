@@ -180,11 +180,9 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 
 - 앱이 없으면 브라우저가 첫 후보 안에서 `S.browser_fallback_url`을 직접 엽니다. 뒤의 후보는 실행되지 않습니다. `package=`만 있으면 Google Play를 엽니다. 웹뷰는 폴백을 직접 열지 않으므로 뒤의 후보도 실행합니다.
 - `package=`가 없으면 같은 스킴을 처리하는 다른 앱이 열릴 수 있습니다. 스킴이 겹칠 수 있으면 `fallback`에 http(s) URL을 지정합니다. 그러면 인텐트는 `packageName`의 앱만 엽니다(Firefox 79 이상은 제외). `intent://`가 동작하지 않는 환경과 웹뷰에서는 `scheme`도 시도합니다.
-- 안드로이드 Chrome 44–116의 시크릿 탭에서는 앱을 열기 전에 확인 창이 표시됩니다. intent에 http(s) `S.browser_fallback_url`이 있으면 다음 후보를 시도하지 않습니다. 다음 후보는 확인 창을 가리거나 닫습니다.
-  - 확인 창에서 허용하면 앱이 열립니다. 취소하면 `S.browser_fallback_url`이 열립니다.
-  - `app()`은 확인 창이 떠 있어도 `timeout`이 지나면 `all-failed`로 거부됩니다.
-  - 스토어만 허용하면 앱이 없을 때 아무것도 열리지 않을 수 있습니다. 57–84와 92–116에서는 Google Play 앱이 없을 때이고, 57–84에서는 Google Play를 여는 확인 창을 취소했을 때도 해당합니다. http(s) `fallback`을 지정하면 앱이 없을 때 `fallback`이 바로 열립니다.
-  - 상위 페이지와 출처가 다른 iframe에서는 111부터 이렇게 동작하며, 확인 창을 취소하면 아무것도 열리지 않습니다. 110까지는 다음 후보도 시도합니다.
+- 안드로이드 Chrome 116까지의 시크릿 탭에서는 앱을 열기 전에 확인 창이 표시되며, 페이지는 확인 창이 떴는지 알 수 없습니다. `timeout`이 지나면 확인 창이 떠 있어도 다음 후보를 시도하고, 함수 `fallback`도 호출합니다.
+  - 110까지는 다음 후보가 확인 창 뒤에서 열리거나 확인 창을 덮습니다. 스토어를 허용하면 맨 위의 확인 창은 Google Play를 여는 창으로 바뀝니다.
+  - 111–116에서 http(s) `fallback`을 지정하거나 스토어를 허용하면 다음 후보가 확인 창을 닫습니다. 앱 대신 `fallback`이나 Google Play 페이지가 열립니다. 상위 페이지와 출처가 다른 iframe에서는 확인 창이 닫히지 않습니다.
 - 안드로이드 Firefox는 다르게 동작합니다.
   - **`fallback`**: 79부터는 앱 주소의 intent에 http(s) `fallback`을 넣지 않습니다. 앱을 먼저 시도하고 이어서 `fallback`을 열므로, 같은 스킴을 처리하는 다른 앱이 열릴 수 있습니다. `scheme`이 웹 주소이면 intent에 그대로 넣습니다. 이때 134까지는 기본 설정에서 앱이 설치돼 있어도 `fallback`이 열립니다.
   - **Google Play**: 앱이 없으면 Firefox가 `package=`만으로 Google Play 앱을 직접 열며(133은 제외), `storeParams`는 전달되지 않습니다. 그래서 생성한 intent에는 43까지만 Google Play 페이지를 넣고, `storeParams`를 지정하면 68까지 넣습니다. 79부터는 `storeParams`를 지정하면 `package=`를 빼고 `market://`와 스토어 페이지로 전달합니다. `scheme`이 웹 주소이면 `package=`를 남기므로 전달되지 않을 수 있습니다.
@@ -483,13 +481,13 @@ if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
 }
 ```
 
-| `SettingType` | 안드로이드 `android.settings.` | Windows `ms-settings:` | macOS 13 이상 `x-apple.systempreferences:` | macOS 10.10–12 또는 10.15로 표시되는 macOS `x-apple.systempreferences:` |
+| `SettingType` | 안드로이드 `android.settings.` | Windows `ms-settings:` | macOS 13 이상 `x-apple.systempreferences:` | macOS 10.10–12 또는 버전을 알 수 없는 macOS `x-apple.systempreferences:` |
 | --- | --- | --- | --- | --- |
 | `General` | `SETTINGS` | (콜론 뒤 없음) | `com.apple.systempreferences.GeneralSettings` | `com.apple.systempreferences.GeneralSettings` |
-| `Network` | `WIFI_SETTINGS` | `network` | `com.apple.Network-Settings.extension` | `com.apple.preference.network`(10.10–12) |
+| `Network` | `WIFI_SETTINGS` | `network` | `com.apple.Network-Settings.extension` | `com.apple.preference.network` |
 | `Display` | `DISPLAY_SETTINGS` | `display` | `com.apple.Displays-Settings.extension` | `com.apple.preference.displays` |
 | `Appearance` | `DISPLAY_SETTINGS` | `colors` | `com.apple.Appearance-Settings.extension` | `com.apple.preference.general` |
-| `Accessibility` | `ACCESSIBILITY_SETTINGS` | `easeofaccess` | `com.apple.Accessibility-Settings.extension` | `com.apple.preference.universalaccess` |
+| `Accessibility` | `ACCESSIBILITY_SETTINGS` | `easeofaccess` | `com.apple.Accessibility-Settings.extension` | `com.apple.preference.universalaccess`(Safari, Firefox, Chrome 90–92, http 페이지에서는 13 이상도 포함) |
 | `Battery` | `BATTERY_SAVER_SETTINGS` | `powersleep` | `com.apple.Battery-Settings.extension` | `com.apple.preference.battery` · `com.apple.preference.energysaver`(10.10) |
 | `Datetime` | `DATE_SETTINGS` | `dateandtime` | `com.apple.Date-Time-Settings.extension` | `com.apple.preference.datetime` |
 | `Language` | `LOCALE_SETTINGS` | `regionlanguage` | `com.apple.Localization-Settings.extension` | `com.apple.Localization` |
@@ -503,7 +501,7 @@ if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
 - 안드로이드의 Facebook 593, Messenger 560(사용자 에이전트에 Facebook으로 표시되면 593), Instagram 461, Threads 434, Baidu 15.90 미만과 WeChat, QQ, Qzone, Weibo, TikTok에서는 `canOpenSetting()`이 `false`입니다.
 - Facebook, Messenger, Instagram, Threads, UC Browser, QQ Browser에서는 설정을 열기 전에 확인 창이 표시됩니다. `setting()`은 확인 창이 떠 있는 동안 이행되며, 취소해도 결과는 같습니다.
 - Chrome 110 이상과 이를 기반으로 한 대부분의 브라우저에서는 안드로이드 버전과 모델명이 페이지가 열린 직후에 확인됩니다. http 페이지에서는 확인할 수 없고, "데스크톱 사이트" 모드에서는 Chrome 148, Samsung Internet 31부터 확인됩니다. 확인되기 전에는 Android 13 미만에서도 모든 화면에 대해 `canOpenSetting()`이 `true`입니다.
-- `canOpenSetting()`은 페이지를 불러올 때가 아니라 사용자가 탭할 때 호출해야 합니다. Windows와 macOS에서는 첫 호출에 최대 0.4초가 걸릴 수 있습니다.
+- `canOpenSetting()`은 페이지를 불러올 때가 아니라 사용자가 탭할 때 호출해야 합니다. Windows와 macOS에서는 첫 호출에 1초 가까이 걸릴 수 있습니다.
 - `setting()`은 URL 하나를 열고 750 ms를 기다립니다. 같은 `type`에 대해 `canOpenSetting()`이 `false`이거나 URL이 열리지 않으면 `Error`로 거부됩니다.
 - OnePlus, Oppo, Realme(Android 14 이상)의 `Storage`는 저장 공간 화면, "About device" 순으로 시도합니다. UC Browser에서는 저장 공간 화면만 시도합니다. Chromium 125 이상을 기반으로 한 브라우저(인앱 브라우저 제외)에서는 두 번째 화면을 열기 전에 "Continue to Settings?" 확인 창이 표시됩니다. `setting()`은 확인 창이 떠 있는 동안 이행되며, 취소해도 결과는 같습니다.
 - `General`은 Windows와 macOS 10.10–12에서 설정의 첫 화면을, macOS 13 이상에서 "일반" 화면을 엽니다.
@@ -519,7 +517,7 @@ if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
 | macOS 11 | `General`, `Accessibility`, `Battery`를 뺀 모든 화면 |
 | macOS 12 | `General`, `Accessibility`, `Battery`, `Language`를 뺀 모든 화면 |
 
-Safari와 Firefox, http 페이지의 Chromium 브라우저는 Windows 11을 10으로, macOS 10.15 이상을 모두 10.15로 표시합니다. 이때는 시스템 글꼴로 버전을 구분합니다. 구분할 수 없으면 `canOpenSetting()`은 `true`입니다. 1507 버전은 Edge 12와 https 페이지의 Chromium 95 이상에서만 확인됩니다.
+Safari와 Firefox, http 페이지의 Chromium 브라우저는 Windows 11을 10으로, macOS 10.15 이상을 모두 10.15로 표시합니다. 이때는 시스템 글꼴로 버전을 구분합니다. 구분할 수 없으면 `canOpenSetting()`은 `true`입니다. Safari, Firefox, Chrome 90–92와 http 페이지의 Chromium 128 이하에서는 macOS 11.0–11.6.1이 10.15로 감지될 수 있습니다. 이때 `Battery`는 `false`입니다. 1507 버전은 Edge 12와 https 페이지의 Chromium 95 이상에서만 확인됩니다.
 
 일부 제조사는 특정 화면을 브라우저에서 열 수 없게 막아 두었습니다. 기기는 모델명(`CPH…`, `LE2…`, `RMX…`, `V2…`, `2…`, `M2…`, `ELI-NX9` 등)으로 구분합니다.
 
@@ -562,7 +560,7 @@ await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
 - `x-safari-`는 문서화되지 않은 스킴입니다. 기본 브라우저와 관계없이 항상 Safari를 엽니다. iOS 17.3부터 `https:` URL에만 동작합니다.
 - `intent://`에는 `S.browser_fallback_url`이 없습니다. 열 수 없어 페이지에 머무르면 `escape-failed`로 거부됩니다. `escape-failed`면 현재 페이지에서 앱을 엽니다.
 - 안드로이드 TikTok은 채팅과 검색 결과의 링크에서 Chrome을 엽니다. 프로필과 스토리의 링크에서는 아무것도 열리지 않고 `escape-failed`로 거부됩니다.
-- 안드로이드 UC Browser와 QQ Browser는 Chrome을 열기 전에 확인 창을 표시합니다. 1초 안에 Chrome이 열리지 않으면 `escape-failed`로 거부됩니다.
+- UC Browser, QQ Browser, Quark, MIUI Browser, HeyTapBrowser에서는 `not-in-webview`로 거부됩니다.
 - LINE의 LIFF 페이지와 안드로이드 LINE의 출처가 다른 iframe에서는 외부 브라우저가 열리지 않습니다. 이때도 `verified: false`로 이행됩니다.
 - http(s) URL만 다시 엽니다. 웹뷰 밖에서는 거부됩니다. 버튼은 `utils.canEscapeWebview`가 `true`일 때만 표시합니다.
 - 카카오톡과 LINE을 제외하고, 다음 환경의 웹뷰에서도 거부됩니다. 카카오톡과 LINE은 데스크톱에서도 거부되지 않지만, 외부 브라우저가 열리는지는 확인되지 않았습니다.

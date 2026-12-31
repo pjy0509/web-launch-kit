@@ -3,8 +3,7 @@ import {isWebURL, joining} from "../common/text";
 import {isThenable} from "../common/type-guards";
 import {AppOpenedBy, AppRun, LaunchAttempt, Launching, OpenURLBehaviour, URLStringOrFallback} from "../types";
 import {createLaunchError} from "./errors";
-import {INCOGNITO, isIncognitoPromptLost, readIncognito} from "./incognito";
-import {isScriptURL, openURL} from "./open-url";
+import {openURL} from "./open-url";
 import {getDefaultTimeout} from "./timeouts";
 
 const GLOBAL: GlobalLike = getGlobal();
@@ -46,7 +45,7 @@ function describeAttempts(attempted: LaunchAttempt[]): string {
 
     for (let i: number = 0; i < attempted.length; i++) routes.push(attempted[i].by);
 
-    return ' ' + attempted.length + ' candidate(s) attempted (' + joining(routes, undefined, ' \u2b62 ') + '). Read error.attempted for the URLs.';
+    return ' ' + attempted.length + ' candidate(s) attempted (' + joining(routes, undefined, ' ' + String.fromCharCode(0x2B62) + ' ') + '). Read error.attempted for the URLs.';
 }
 
 // Whether the click being handled right now was made by a script: by the kit on its own link, or by the page.
@@ -162,11 +161,6 @@ export function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], 
                 }
             }
 
-            // Declining the incognito prompt opens the fallback in this URL, so in such a tab this candidate is the last.
-            const prompted: boolean = by === 'intent' && /;S\.browser_fallback_url=https?(?::|%3a)/i.test(url) && !isScriptURL(url) && isIncognitoPromptLost();
-
-            if (prompted) readIncognito();
-
             const outer: Launching | null = LAUNCHING;
             const launching: Launching = {promise: promise, run: run, chained: chained, joined: [], cancelled: false};
             let opened: Promise<void>;
@@ -188,7 +182,7 @@ export function runCandidates(candidates: [AppOpenedBy, URLStringOrFallback][], 
                     resolve(by);
                 })
                 .catch(function (): void {
-                    step(prompted && INCOGNITO ? total : index + 1);
+                    step(index + 1);
                 });
         }
 

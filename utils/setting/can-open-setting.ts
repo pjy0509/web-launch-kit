@@ -1,7 +1,7 @@
-import PlatformKit, {type OS} from "web-platform-kit";
+import PlatformKit from "web-platform-kit";
 import {getAndroidModel, isHonorModel, isOnePlusModel, isOppoModel, isOppoTabletModel, isPixel4Model, isPixelModel, isRealmeModel, isVivoModel, isXiaomiModel} from "../common/android-model";
 import {FACEBOOK_PATTERN, INSTAGRAM_PATTERN, isInAppBrowserSince, MESSENGER_PATTERN, THREADS_PATTERN} from "../common/in-app-browser";
-import {getMacOSVersion, isWindows10, isWindows1507} from "../common/system-version";
+import {getHintedVersion, getSystemVersion, isWindows10OrLater, isWindows1507} from "../common/system-version";
 import {isFirefoxAndroid, isOlder} from "../common/version";
 import {canOpenIntent} from "../launch/can-open";
 import {isSettingType, SettingType} from "./setting-urls";
@@ -43,14 +43,6 @@ function canOpenAndroidSetting(version: string): boolean {
     // Sources:     https://github.com/mozilla-mobile/android-components/blob/v48.0.11/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt#L183
     //              https://github.com/mozilla-firefox/firefox/blob/FENNEC_58_0_2_RELEASE/mobile/android/base/java/org/mozilla/gecko/IntentHelper.java#L578
     if (!canOpenSettingIntent() || isFirefoxAndroid('79.0') || (isFirefoxAndroid() && isOlder(PlatformKit.browser.version, '61.0'))) return false;
-
-    // Browser:     Chromium browsers on Android (Chrome from 110)
-    // Version:     Android "10", as in "Android 10; K" (a real 10 is "10.0.0" once Client Hints are read)
-    // Bug:         They write this 10 on every phone, so refusing it would refuse a newer Android as well.
-    // Rationale:   So 10 counts as unknown and passes. Firefox 61–68 and a user agent with a model are believed.
-    // Sources:     https://www.chromium.org/updates/ua-reduction/
-    //              web-platform-kit 0.0.8, JSDoc of `ready`
-    if (version === '10' && PlatformKit.browser.name !== 'firefox' && !/android 10(?!; k\b)/i.test(PlatformKit.userAgent)) return true;
 
     // Browser:     All browsers on Android
     // Version:     Android < 13, and 13 on every phone but a Pixel
@@ -121,19 +113,14 @@ function isAndroidSettingClosed(type: SettingType, version: string): boolean {
     return type === 'accounts' && isXiaomiModel(model) && isOlder(version, '18');
 }
 
-function canOpenWindowsSetting(type: SettingType, version: string): boolean {
+function canOpenWindowsSetting(type: SettingType): boolean {
     // Browser:     All browsers on Windows
-    // Version:     Windows < 10, a version not told, and every one given as a name (such as XP or NT x.x)
+    // Version:     Windows < 10, one given as a name (such as XP), and one not told, but by `isWindows10OrLater()`
     // Bug:         Microsoft documents `ms-settings:` for Windows 10 and names no such page for an older Windows on a PC.
-    // Rationale:   `95`, `98` and `2000` rank above 10 as numbers, so they are refused by name.
+    // Rationale:   Nothing opens there, so every pane is refused.
     // Sources:     https://learn.microsoft.com/en-us/previous-versions/windows/apps/dn741261(v=win.10)
     //              https://www.iana.org/assignments/uri-schemes/prov/ms-settings
-    if (version.length === 0) return false;
-
-    if (/^\d/.test(version) === false) return false;
-    if (version === '95' || version === '98' || version === '2000') return false;
-
-    if (PlatformKit.compareVersion(version, '10') < 0) return false;
+    if (!isWindows10OrLater()) return false;
 
     // Browser:     All browsers on Windows
     // Version:     Windows 10 (accessibility), Windows 10 1507 (network)
@@ -141,10 +128,9 @@ function canOpenWindowsSetting(type: SettingType, version: string): boolean {
     // Rationale:   Read in the Settings app of 1507 to 25H2, not run. Where the version is not told the pane is let through.
     // Sources:     https://support.microsoft.com/en-us/kb/5060726
     //              https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings
-    if (type === 'accessibility') return !isWindows10();
-    if (type === 'network') return !isWindows1507();
+    if (type === 'accessibility') return getSystemVersion() !== '10';
 
-    return true;
+    return type !== 'network' || !isWindows1507();
 }
 
 function canOpenMacOSSetting(type: SettingType): boolean {
@@ -154,7 +140,9 @@ function canOpenMacOSSetting(type: SettingType): boolean {
     // Rationale:   Two third-party sources date the scheme to 10.10. No source from Apple was found.
     // Sources:     https://stackoverflow.com/a/24703872
     //              https://www.mbsplugins.de/archive/2020-04-05/MacOS_System_Preference_Links/monkeybreadsoftware_blog_xojo
-    if (isOlder(PlatformKit.os.version, '10.10')) return false;
+    if (getHintedVersion() === '' && /\bmac os x ?10[._]\d(?!\d)/i.test(PlatformKit.userAgent)) return false;
+
+    // Both open on every later macOS, so the fonts need not be measured for them.
     if (type === 'general' || type === 'accessibility') return true;
 
     // Browser:     All browsers on macOS
@@ -162,7 +150,7 @@ function canOpenMacOSSetting(type: SettingType): boolean {
     // Bug:         These panes do not open by address, so System Preferences shows all panes.
     // Rationale:   Read in its files of 10.10 to 12, not run. Where the version is not told the pane is let through.
     // Sources:     https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Monterey.md
-    const version: string = getMacOSVersion();
+    const version: string = getSystemVersion();
 
     if (type === 'appearance' || type === 'storage') return !isOlder(version, '13.0');
     if (isOlder(version, '10.11')) return true;
@@ -173,28 +161,30 @@ function canOpenMacOSSetting(type: SettingType): boolean {
 }
 
 export function canOpenSetting(type: SettingType): boolean {
-    const os: OS = PlatformKit.os.name;
-    const version: string = PlatformKit.os.version;
-
     if (!isSettingType(type)) return false;
 
-    // Browser:     All browsers on Linux (ChromeOS, Tizen, webOS, KaiOS) and on an unknown system
-    // Version:     All versions
-    // Bug:         `SETTING_URL` has no table for them.
-    // Rationale:   Whether any of them has a URL for its settings was not looked into.
-    // Sources:     Commit 5c0423e of this repository
+    switch (PlatformKit.os.name) {
+        case 'android': {
+            const version: string = getSystemVersion();
 
-    // Browser:     All browsers on iOS
-    // Version:     All versions
-    // Bug:         No public URL opens any of the panes offered here.
-    // Rationale:   The documented URLs open the calling app's own page and, from iOS 18.3, the choice of default apps.
-    // Sources:     https://developer.apple.com/documentation/uikit/uiapplication/opensettingsurlstring
-    return !(
-        os === 'unknown'
-        || os === 'linux'
-        || (os === 'android' && (!canOpenAndroidSetting(version) || isAndroidSettingClosed(type, version)))
-        || os === 'ios'
-        || (os === 'windows' && !canOpenWindowsSetting(type, version))
-        || (os === 'macos' && !canOpenMacOSSetting(type))
-    );
+            return canOpenAndroidSetting(version) && !isAndroidSettingClosed(type, version);
+        }
+        case 'windows':
+            return canOpenWindowsSetting(type);
+        case 'macos':
+            return canOpenMacOSSetting(type);
+        default:
+            // Browser:     All browsers on Linux (ChromeOS, Tizen, webOS, KaiOS) and on an unknown system
+            // Version:     All versions
+            // Bug:         `SETTING_URL` has no table for them.
+            // Rationale:   Whether any of them has a URL for its settings was not looked into.
+            // Sources:     Commit 5c0423e of this repository
+
+            // Browser:     All browsers on iOS
+            // Version:     All versions
+            // Bug:         No public URL opens any of the panes offered here.
+            // Rationale:   The documented URLs open the calling app's own page and, from iOS 18.3, the choice of default apps.
+            // Sources:     https://developer.apple.com/documentation/uikit/uiapplication/opensettingsurlstring
+            return false;
+    }
 }

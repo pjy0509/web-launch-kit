@@ -1,123 +1,54 @@
 import PlatformKit, {type HighEntropyValues} from "web-platform-kit";
 import {isOlder} from "./version";
 
-type MeasureText = (font: string, text: string) => number;
-
-// The first character is drawn from that version on (10.15 and older draw the last one). The second, of the same block, is in no font.
-const MACOS_CHARACTERS: [string, string, string][] = [
-    ['13.0', '\uD838\uDD00' /* 𞄀 */, '\uD838\uDD2D' /* 𞄭 */],
-    ['12.0', '\uD807\uDD60' /* 𑵠 */, '\uD807\uDD66' /* 𑵦 */],
-    ['11.0', '\uD83A\uDD00' /* 𞤀 */, '\uD83A\uDD4C' /* 𞥌 */],
-    ['10.15', '\uD808\uDF99' /* 𒎙 */, '\uD808\uDF9A' /* 𒎚 */],
-];
-
-const MACOS_FONT: string = '72px Arial';
-
-// Wide and narrow letters, so that two fonts or weights hardly ever give the same width.
-const WINDOWS_TEXT: string = 'mmmmwwwwaaaaeeee';
-
-// The width of a text by a canvas that is never shown, or `null` without a canvas. Its first use took 0.04 to 0.4 s.
-function getMeasureText(): MeasureText | null {
-    try {
-        const context: CanvasRenderingContext2D | null = document.createElement('canvas').getContext('2d');
-
-        if (!context) return null;
-
-        return function (font: string, text: string): number {
-            // Browser:     Firefox
-            // Version:     v < 104
-            // Bug:         In a frame that is `display: none` a canvas throws as soon as its font is set.
-            // Rationale:   Every text is as wide then, which tells nothing. Read in 87, 102, 103 and 104, not run.
-            // Sources:     https://github.com/mozilla-firefox/firefox/blob/FIREFOX_102_0_RELEASE/dom/canvas/CanvasRenderingContext2D.cpp
-            try {
-                context.font = font;
-
-                return context.measureText(text).width;
-            } catch (_: unknown) {
-                return 0;
-            }
-        };
-    } catch (_: unknown) {
-        return null;
-    }
+// The system's version, `''` where the browser sends the same one on several and nothing tells which. Its first read can measure the fonts.
+export function getSystemVersion(): string {
+    return PlatformKit.os.versionAmbiguous ? '' : PlatformKit.os.version;
 }
 
-// `''` if not told. 13 and every later version are '13.0' where the browser hides them.
-export function getMacOSVersion(): string {
-    const version: string = PlatformKit.os.version;
-
-    // Browser:     Safari and Firefox (87+) on macOS, Chromium browsers (90+) without Client Hints
-    // Version:     macOS ≥ 10.15
-    // Bug:         They report 10.15 on every later macOS, though the settings panes that open differ.
-    // Rationale:   The system's fonts tell. Run on 10.15 to 14 in all three, and in private windows of Safari and Firefox.
-    // Sources:     https://bugs.webkit.org/show_bug.cgi?id=216593
-    //              Own runs of 2026-12-29
-    if (isOlder(version, '10.15') || !isOlder(version, '11.0')) return version;
-
-    // Browser:     Chromium browsers on https
-    // Version:     93 ≤ v ≤ 128
-    // Bug:         None: a 10.15 in the Client Hints is a real one.
-    // Rationale:   So nothing has to be measured. 129 needs macOS 11, and before 93 the hint was "10_15_7" on every later macOS.
-    // Sources:     https://github.com/chromium/chromium/blob/93.0.4577.82/components/embedder_support/user_agent_utils.cc
-    //              https://github.com/chromium/chromium/blob/92.0.4515.159/content/common/user_agent.cc#L148
+// The version by Client Hints, `''` without them.
+export function getHintedVersion(): string {
     const values: HighEntropyValues | null = PlatformKit.highEntropyValues;
 
-    if (values !== null && /^10\.15(?:\.|$)/.test(values.platformVersion)) return version;
+    return values === null ? '' : values.platformVersion;
+}
 
-    const measureText: MeasureText | null = getMeasureText();
+// The Chromium version by Client Hints, for a UA that is not the browser's own.
+function getHintedChromiumVersion(): string {
+    const values: HighEntropyValues | null = PlatformKit.highEntropyValues;
 
-    // A browser that gives every text the same width tells nothing.
-    if (measureText === null || measureText(MACOS_FONT, 'M') === measureText(MACOS_FONT, MACOS_CHARACTERS[0][2])) return '';
+    if (values !== null) for (let i: number = 0; i < values.brands.length; i++) if (values.brands[i].brand === 'Chromium') return values.brands[i].version;
 
-    for (let i: number = 0; i < MACOS_CHARACTERS.length; i++) {
-        if (measureText(MACOS_FONT, MACOS_CHARACTERS[i][1]) !== measureText(MACOS_FONT, MACOS_CHARACTERS[i][2])) return MACOS_CHARACTERS[i][0];
-    }
-
-    // Browser:     Firefox (macOS) with `privacy.resistFingerprinting`
-    // Version:     v < 115
-    // Bug:         It hides the fonts of all four characters.
-    // Rationale:   So the version is not told, though the one of 10.15 is there. Read in its font lists of 87 to 115, not run.
-    // Sources:     https://github.com/mozilla-firefox/firefox/blob/FIREFOX_114_0_RELEASE/gfx/thebes/StandardFonts-macos.inc
-    //              https://github.com/mozilla-firefox/firefox/blob/FIREFOX_115_0_RELEASE/gfx/thebes/StandardFonts-macos.inc
     return '';
 }
 
-// Whether this is Windows 10 for certain. `false` on 11, and where it is not told.
-export function isWindows10(): boolean {
-    if (PlatformKit.os.name !== 'windows' || PlatformKit.os.version !== '10') return false;
+// Whether this is Windows 10 or later. `os.version`, which can measure the fonts, is read only where the UA and the hints leave it open.
+export function isWindows10OrLater(): boolean {
+    const hint: string = getHintedVersion();
+    const hintedChromium: string = getHintedChromiumVersion();
+    const chromium: string = PlatformKit.engine.name === 'blink' ? PlatformKit.engine.version : '';
+    const named: boolean = /\bwindows nt 10\./i.test(PlatformKit.userAgent);
 
-    // Browser:     Edge 12 to 18
-    // Version:     Windows 10
-    // Bug:         None: this Edge was never made for Windows 11.
-    // Rationale:   Its engine is enough, so nothing has to be measured. Microsoft ended it in March 2021, before 11 came.
-    // Sources:     https://learn.microsoft.com/en-us/lifecycle/announcements/edge-legacy-eos-details
-    if (PlatformKit.engine.name === 'edgeHtml') return true;
+    // Browser:     Chromium browsers
+    // Version:     93 and 94 (with the flag `reduce-user-agent`), 107 to 109
+    // Bug:         They can report "Windows NT 10.0" on Windows 7 to 8.1 too.
+    // Rationale:   Their hints give 6.1 to 6.3 or 0.1 to 0.3. On http there are none, so `os.version` tells 8.1 by the fonts.
+    // Sources:     https://github.com/chromium/chromium/blob/109.0.5414.168/components/embedder_support/user_agent_utils.cc#L196-L204
+    //              https://learn.microsoft.com/en-us/microsoft-edge/web-platform/how-to-detect-win11
+    if (named && !/^(?:0|6\.[123])(?:\.|$)/.test(hint) && (hint !== '' || chromium === '' || isOlder(chromium, '107') || !isOlder(chromium, '110'))) return true;
 
-    // Browser:     Chromium browsers on https
-    // Version:     v ≥ 95
-    // Bug:         Before 95 `platformVersion` is 10 on Windows 11 too. From 95 on 11 gives 13 or more.
-    // Rationale:   Run on 94, 95 and 159. Until the answer is in, and on http, the fonts below decide.
-    // Sources:     https://learn.microsoft.com/en-us/microsoft-edge/web-platform/how-to-detect-win11
-    const values: HighEntropyValues | null = PlatformKit.highEntropyValues;
+    // Browser:     Chromium browsers with the UA of another system or browser, as `--user-agent` sets it
+    // Version:     v ≥ 117
+    // Bug:         Their Client Hints name Windows without its version.
+    // Rationale:   They need Windows 10, so its version need not be known. Read in 117, 120 and 140.
+    // Sources:     https://support.google.com/chrome/thread/185534985
+    //              https://github.com/chromium/chromium/blob/120.0.6099.109/components/embedder_support/user_agent_utils.cc#L466-L477
+    if (hint === '' && hintedChromium !== '' && !isOlder(hintedChromium, '117') && PlatformKit.os.version === '') return true;
 
-    if (values !== null && values.platformVersion !== '' && PlatformKit.engine.name === 'blink' && !isOlder(PlatformKit.engine.version, '95.0')) return true;
+    const version: string = PlatformKit.os.version;
 
-    const measureText: MeasureText | null = getMeasureText();
-
-    if (measureText === null) return false;
-
-    const missing: number = measureText('100px monospace', WINDOWS_TEXT);
-
-    // Browser:     Firefox, Internet Explorer, and Chromium browsers without Client Hints on Windows
-    // Version:     Windows 10 and 11
-    // Bug:         They report "Windows NT 10.0" on both.
-    // Rationale:   Segoe UI Variable came with 11. Firefox hides it in private windows, Sitka Text not: from 11 it has a semibold.
-    // Sources:     https://learn.microsoft.com/en-us/typography/fonts/windows_11_font_list
-    //              Own runs of 2026-12-29
-    if (measureText('100px "Segoe UI Variable Text",monospace', WINDOWS_TEXT) !== missing) return false;
-    if (measureText('100px "Sitka Text",monospace', WINDOWS_TEXT) === missing) return false;
-
-    return measureText('600 100px "Sitka Text",monospace', WINDOWS_TEXT) === measureText('700 100px "Sitka Text",monospace', WINDOWS_TEXT);
+    // `95`, `98` and `2000` rank above 10 as numbers.
+    return /^\d/.test(version) && version !== '95' && version !== '98' && version !== '2000' && !isOlder(version, '10');
 }
 
 // Whether this is the first Windows 10, of July 2015, for certain.
@@ -133,7 +64,5 @@ export function isWindows1507(): boolean {
     //              https://en.wikipedia.org/wiki/Microsoft_Edge_Legacy
     if (/\bedge\/12\./i.test(PlatformKit.userAgent)) return true;
 
-    const values: HighEntropyValues | null = PlatformKit.highEntropyValues;
-
-    return values !== null && /^1(?:\.|$)/.test(values.platformVersion);
+    return /^1(?:\.|$)/.test(getHintedVersion());
 }

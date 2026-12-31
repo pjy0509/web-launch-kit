@@ -1,5 +1,5 @@
 import PlatformKit, {type InAppBrowsers, type OS} from "web-platform-kit";
-import {getMacOSVersion} from "../common/system-version";
+import {getHintedVersion, getSystemVersion} from "../common/system-version";
 import {joining} from "../common/text";
 import {isOlder} from "../common/version";
 import {isInWebview} from "../launch/can-open";
@@ -20,13 +20,13 @@ function isQuestionUnheard(tried: number): boolean {
     //              Read in Messenger 586, Instagram 461 and Threads 460
     if (PlatformKit.os.name !== 'android') return false;
 
-    // Browser:     Chromium browsers (Android), not web views
+    // Browser:     Chromium browsers (Android), not web views nor browsers whose UA has a web view's `Version/4.0 Chrome/…`
     // Version:     Chromium ≥ 125 (125.0.6413.0 in the source)
     // Bug:         After an address that nothing opens, the next one of the same tap only shows "Continue to Settings?".
     // Rationale:   A question shown counts as opened. To 124 the next address opens at once, and the page hears of it.
     // Sources:     https://github.com/chromium/chromium/blob/125.0.6413.0/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java#L1111-L1116
     //              Own runs of 2026-12-29: Chrome 133 and 152
-    if (tried > 1 && PlatformKit.engine.name === 'blink' && !isOlder(PlatformKit.engine.version, '125') && !isInWebview()) return true;
+    if (tried > 1 && PlatformKit.engine.name === 'blink' && !isOlder(PlatformKit.engine.version, '125') && !isInWebview() && !/\bversion\/[\d.]+ chrome\//i.test(PlatformKit.userAgent)) return true;
 
     const inAppBrowser: InAppBrowsers | null = PlatformKit.inAppBrowser;
 
@@ -40,38 +40,28 @@ function isQuestionUnheard(tried: number): boolean {
     return /\bucbrowser\/|\bmqqbrowser\/(?!.*\btbs\/)/i.test(PlatformKit.userAgent);
 }
 
+function getMacOSSettingURL(type: SettingType): string {
+    // General has one id, and the old one of Accessibility opens it on every macOS. So the fonts need not be measured for them.
+    const version: string = type !== 'general' && type !== 'accessibility' ? getSystemVersion() : getHintedVersion();
+
+    if (type === 'battery' && isOlder(version, '10.11')) return MACOS_ENERGY_SAVER_URL;
+
+    // Browser:     All browsers on macOS
+    // Version:     macOS < 13.0, or not told
+    // Bug:         The app is still System Preferences, whose panes have other ids.
+    // Rationale:   A version not told gets the old ids too, as 13 to 26 still lead them to the new pages.
+    // Sources:     https://developer.apple.com/videos/play/wwdc2022/10074/
+    //              https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Ventura.md
+    return version === '' || isOlder(version, '13.0') ? SETTING_URL.macos[type] : SETTING_URL.macos13[type];
+}
+
 export function setting(type: SettingType): Promise<void> {
     const os: OS = PlatformKit.os.name;
-    const version: string = PlatformKit.os.version;
-    let urls: string[];
 
     if (!isSettingType(type)) return Promise.reject(new Error('Unknown settings pane: "' + type + '". Use a SettingType value.'));
     if (!canOpenSetting(type)) return Promise.reject(new Error('The "' + type + '" settings pane cannot be opened here. (userAgent: "' + PlatformKit.userAgent + '")'));
 
-    if (os === 'android') {
-        urls = getAndroidSettingURLs(type, version);
-    } else if (os === 'windows') {
-        urls = [SETTING_URL.windows[type]];
-    } else if (type === 'battery' && isOlder(version, '10.11')) {
-        urls = [MACOS_ENERGY_SAVER_URL];
-    } else {
-        // Browser:     All browsers on macOS
-        // Version:     macOS < 13.0
-        // Bug:         The app is still System Preferences, whose panes have other ids.
-        // Rationale:   Later systems that report 10.15 get the old ids too: 13 to 26 still lead them to the new pages.
-        // Sources:     https://developer.apple.com/videos/play/wwdc2022/10074/
-        //              https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Ventura.md
-
-        // Browser:     Safari, Firefox and Chromium browsers without Client Hints on macOS
-        // Version:     macOS ≥ 13.0, reported as 10.15
-        // Bug:         Network and Wi-Fi both claim the old id of Network, so Wi-Fi may open.
-        // Rationale:   So Network gets the new id where the fonts tell 13. Read in 13.0, 14.0, 15.7.9 and 26.3, not run.
-        // Sources:     `legacyBundleIdentifier` in the Info.plist of Network.appex and Wi-Fi.appex
-        const current: string = type === 'network' ? getMacOSVersion() : version;
-
-        urls = [current === '' || isOlder(current, '13.0') ? SETTING_URL.macos[type] : SETTING_URL.macos13[type]];
-    }
-
+    const urls: string[] = os === 'android' ? getAndroidSettingURLs(type, getSystemVersion()) : [os === 'windows' ? SETTING_URL.windows[type] : getMacOSSettingURL(type)];
     const candidates: [AppOpenedBy, string][] = [];
 
     for (let i: number = 0; i < urls.length; i++) candidates.push(['scheme', urls[i]]);
@@ -83,6 +73,6 @@ export function setting(type: SettingType): Promise<void> {
 
         if (isQuestionUnheard(urls.length)) return;
 
-        throw new Error('Failed to open the "' + type + '" settings pane.\n\nAttempted URLs:\n' + joining(urls, undefined, '\n↓\n'));
+        throw new Error('Failed to open the "' + type + '" settings pane.\n\nAttempted URLs:\n' + joining(urls, undefined, '\n' + String.fromCharCode(0x2193) + '\n'));
     });
 }

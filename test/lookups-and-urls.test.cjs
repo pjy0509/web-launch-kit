@@ -234,5 +234,7 @@ function report(name, ok, detail) {
         const files = await kit.filepicker({accept: 'image/*, .pdf', multiple: true});
         report('file picker accept map', files.length === 0 && JSON.stringify(options.types[0].accept) === JSON.stringify({'image/*': [], 'application/octet-stream': ['.pdf']}),
             JSON.stringify(options.types[0].accept));
+        await kit.filepicker({accept: 'text/*\uff0c .csv', multiple: true});
+        report('file picker accept map, a full-width comma', JSON.stringify(options.types[0].accept) === JSON.stringify({'text/*': [], 'application/octet-stream': ['.csv']}), JSON.stringify(options.types[0].accept));
     }
 })();

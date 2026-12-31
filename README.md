@@ -180,11 +180,9 @@ console.log(openedBy) // "universal" | "scheme" | "intent" | "fallback" | "store
 
 - When the app is missing, the browser opens `S.browser_fallback_url` itself during the first candidate, and the later candidates never run. With `package=` alone it opens Google Play. A WebView does not open the fallback by itself, so the later candidates run there.
 - Without `package=`, any app that handles the same scheme can open. Where other apps share the scheme, pass an http(s) `fallback`: the intent then opens only the app of `packageName` (not in Firefox from 79). Where `intent://` does not work, and in a WebView, the bare `scheme` is still tried.
-- Incognito tabs of Chrome for Android 44–116 show a question before an app opens. If the intent has an http(s) `S.browser_fallback_url`, the next candidates are not tried: they would cover or close that question.
-  - Allowing it opens the app. Declining it opens `S.browser_fallback_url`.
-  - `app()` rejects with `all-failed` after `timeout`, even while the question is up.
-  - With only the stores allowed, a missing app can end with nothing open: in 57–84 and 92–116 without the Google Play app, and in 57–84 also when the question for Google Play is declined. With an http(s) `fallback`, a missing app opens the `fallback` at once.
-  - In an iframe whose top page is of another origin this holds from 111, but nothing opens when the question is declined. Up to 110 the next candidates are tried too.
+- Incognito tabs of Chrome for Android up to 116 show a question before an app opens, and the page is not told. After `timeout` the next candidate is tried even while the question is up, and a function `fallback` is called.
+  - Up to 110 the next candidate opens behind the question or covers it. With the stores allowed, the question on top is then for Google Play.
+  - In 111–116, with an http(s) `fallback` or the stores allowed, the next candidate closes the question. The `fallback` or the Google Play page opens instead of the app. In an iframe whose top page is of another origin the question stays open.
 - Firefox for Android differs:
   - **`fallback`**: from 79 an http(s) `fallback` is not put into an intent for an app address. The app is tried first and the `fallback` after it, so another app with the same scheme can open. A web address as `scheme` still carries it in its intent, and up to 134 the `fallback` then opens by default although the app is installed.
   - **Google Play**: where the app is missing, Firefox opens the Google Play app by itself for `package=` (except 133), without `storeParams`. So the built intent carries the Google Play page only up to 43, and with `storeParams` up to 68. From 79 an intent with `storeParams` has no `package=`, and `market://` and the store page carry them. A web address as `scheme` keeps its `package=`, so they can get lost there.
@@ -483,13 +481,13 @@ if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
 }
 ```
 
-| `SettingType` | Android `android.settings.` | Windows `ms-settings:` | macOS 13+ `x-apple.systempreferences:` | macOS 10.10–12, or reported as 10.15 `x-apple.systempreferences:` |
+| `SettingType` | Android `android.settings.` | Windows `ms-settings:` | macOS 13+ `x-apple.systempreferences:` | macOS 10.10–12, or an unknown version `x-apple.systempreferences:` |
 | --- | --- | --- | --- | --- |
 | `General` | `SETTINGS` | (nothing after the colon) | `com.apple.systempreferences.GeneralSettings` | `com.apple.systempreferences.GeneralSettings` |
-| `Network` | `WIFI_SETTINGS` | `network` | `com.apple.Network-Settings.extension` | `com.apple.preference.network` (10.10–12) |
+| `Network` | `WIFI_SETTINGS` | `network` | `com.apple.Network-Settings.extension` | `com.apple.preference.network` |
 | `Display` | `DISPLAY_SETTINGS` | `display` | `com.apple.Displays-Settings.extension` | `com.apple.preference.displays` |
 | `Appearance` | `DISPLAY_SETTINGS` | `colors` | `com.apple.Appearance-Settings.extension` | `com.apple.preference.general` |
-| `Accessibility` | `ACCESSIBILITY_SETTINGS` | `easeofaccess` | `com.apple.Accessibility-Settings.extension` | `com.apple.preference.universalaccess` |
+| `Accessibility` | `ACCESSIBILITY_SETTINGS` | `easeofaccess` | `com.apple.Accessibility-Settings.extension` | `com.apple.preference.universalaccess` (Safari, Firefox, Chrome 90–92 and http pages on 13+ too) |
 | `Battery` | `BATTERY_SAVER_SETTINGS` | `powersleep` | `com.apple.Battery-Settings.extension` | `com.apple.preference.battery` · `com.apple.preference.energysaver` (10.10) |
 | `Datetime` | `DATE_SETTINGS` | `dateandtime` | `com.apple.Date-Time-Settings.extension` | `com.apple.preference.datetime` |
 | `Language` | `LOCALE_SETTINGS` | `regionlanguage` | `com.apple.Localization-Settings.extension` | `com.apple.Localization` |
@@ -503,7 +501,7 @@ if (LaunchKit.utils.canOpenSetting(LaunchKit.SettingType.Network)) {
 - On Android, `canOpenSetting()` is `false` in Facebook below 593, Messenger below 560 (593 where its user agent says Facebook), Instagram below 461, Threads below 434, Baidu below 15.90, and in WeChat, QQ, Qzone, Weibo and TikTok.
 - Facebook, Messenger, Instagram, Threads, UC Browser and QQ Browser ask the user before they open the settings. `setting()` resolves while the question is still open, whatever the user answers.
 - Chrome from 110 and most browsers built on it tell the Android version and the phone's model a moment after the page loads. They never tell them on a plain http page, and in "Desktop site" only from Chrome 148 and Samsung Internet 31. Until they are told, `canOpenSetting()` is `true` for every pane, below Android 13 too.
-- Call `canOpenSetting()` when the user taps, not while the page loads. On Windows and macOS its first call can take up to 0.4 s.
+- Call `canOpenSetting()` when the user taps, not while the page loads. On Windows and macOS its first call can take close to 1 s.
 - `setting()` tries one URL and waits 750 ms. It rejects with an `Error` where `canOpenSetting()` is `false` for the same `type`, and when the URL does not open.
 - `Storage` on OnePlus, Oppo and Realme (from Android 14) tries the storage screen first, then "About device". UC Browser tries the storage screen alone. Browsers built on Chromium 125 or later, except in-app browsers, ask "Continue to Settings?" before they open the second one. `setting()` resolves while the question is still open, whatever the user answers.
 - `General` opens the first page of the settings on Windows and on macOS 10.10–12, and the page "General" from macOS 13.
@@ -519,7 +517,7 @@ Older systems do not open every pane by URL:
 | macOS 11 | Every pane but `General`, `Accessibility` and `Battery` |
 | macOS 12 | Every pane but `General`, `Accessibility`, `Battery` and `Language` |
 
-Safari, Firefox and, on a plain http page, Chromium browsers report Windows 11 as 10 and every macOS from 10.15 as 10.15. The kit then tells the version by the system's fonts. Where that is not possible, `canOpenSetting()` is `true`. Version 1507 is known in Edge 12 and, on https pages, in Chromium browsers from 95.
+Safari, Firefox and, on a plain http page, Chromium browsers report Windows 11 as 10 and every macOS from 10.15 as 10.15. The kit then tells the version by the system's fonts. Where that is not possible, `canOpenSetting()` is `true`. macOS 11.0–11.6.1 can be taken for 10.15 in Safari, Firefox, Chrome 90–92 and, on a plain http page, Chromium browsers up to 128. `Battery` is then `false`. Version 1507 is known in Edge 12 and, on https pages, in Chromium browsers from 95.
 
 Some makers close a pane to browsers. The kit knows the phone by its model name (`CPH…`, `LE2…`, `RMX…`, `V2…`, `2…`, `M2…`, `ELI-NX9` and others):
 
@@ -562,7 +560,7 @@ await LaunchKit.escapeWebview({ url: 'https://example.com/checkout' })
 - `x-safari-` is an undocumented scheme. It always opens Safari, whatever the default browser. Safari knows it from iOS 17.3, and for `https:` URLs only.
 - The `intent://` has no `S.browser_fallback_url`. Where it cannot open and the page stays, the promise rejects with `escape-failed`. On `escape-failed`, open the app in the current page.
 - TikTok on Android opens Chrome from links in chats and search results. From links in profiles and stories nothing opens, and the promise rejects with `escape-failed`.
-- UC Browser and QQ Browser on Android ask before they open Chrome. The promise rejects with `escape-failed` unless Chrome opens within 1 s.
+- In UC Browser, QQ Browser, Quark, MIUI Browser and HeyTapBrowser the promise rejects with `not-in-webview`.
 - LINE opens nothing on LIFF pages, nor on Android in an iframe of another origin. The promise resolves with `verified: false` there too.
 - Only http(s) URLs are reopened. Outside a WebView the promise rejects. Show the button only when `utils.canEscapeWebview` is `true`.
 - Except in KakaoTalk and LINE, the promise also rejects in WebViews of these environments. KakaoTalk and LINE are not refused on a desktop either, but whether an external browser opens there is not confirmed.

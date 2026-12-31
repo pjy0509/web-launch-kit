@@ -19,7 +19,7 @@ const SCRIPT_URL_PATTERN: RegExp = /^(?:javascript|vbscript|data):/i;
 
 // A URL that runs script instead of opening something, here or in the browser an `intent:` hands it to.
 // URL parsers skip control characters and spaces before the scheme, tabs and line breaks inside it: all are dropped first.
-export function isScriptURL(url: string): boolean {
+function isScriptURL(url: string): boolean {
     const target: string = url.replace(/[\u0000-\u0020]+/g, '');
 
     if (!/^intent:/i.test(target)) return SCRIPT_URL_PATTERN.test(target);

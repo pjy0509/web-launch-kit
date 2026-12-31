@@ -6,7 +6,7 @@ import {getGlobal, NavigatorLike} from "./utils/common/get-global";
 import {mail, message, telephone} from "./utils/contact";
 import {filepicker} from "./utils/filepicker/open-filepicker";
 import {canOpenIntent, canOpenUniversal} from "./utils/launch/can-open";
-import {isIncognitoPromptLost, isPrivateQuestionLost, readIncognito} from "./utils/launch/incognito";
+import {isPrivateQuestionLost, readPrivate} from "./utils/launch/incognito";
 import {DEBUG, setDebug} from "./utils/launch/open-url";
 import {map} from "./utils/map";
 import {canOpenSetting} from "./utils/setting/can-open-setting";
@@ -69,8 +69,8 @@ const LaunchKit: LaunchKitInstance = {
     escapeWebview: escapeWebview,
 };
 
-// Asked before the first tap too, as an answer that comes after the first timeout is too late.
-if (isIncognitoPromptLost() || isPrivateQuestionLost()) readIncognito();
+// Asked at import, as `app()` reads the answer before its first address goes out.
+if (isPrivateQuestionLost()) readPrivate();
 
 awaitAndroidModel();
 

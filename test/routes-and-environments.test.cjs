@@ -21,16 +21,19 @@ const UA = {
 
 const BUNDLE = fs.readFileSync(process.argv[2] || 'dist/launch-kit.umd.js', 'utf8');
 
-// Text widths as measured on 2026-12-29: `drawn` holds the first characters that the system has a font for, `missing` the width of one without,
-// `families` the width of the test text per weight and family. A family that is not there falls back to `monospace`.
-const MACOS_DRAWS = (drawn, missing = 54) => ({drawn, missing, families: {}});
-const WINDOWS_DRAWS = (families) => ({drawn: [], missing: 54, families});
-const SITKA_10 = {'"Sitka Text"': 1119.18, '600 "Sitka Text"': 1162.7, '700 "Sitka Text"': 1162.7};
-const SITKA_11 = {'"Sitka Text"': 1119.2, '600 "Sitka Text"': 1145.51, '700 "Sitka Text"': 1162.76};
+// Text widths as measured on 2026-12-29 and 2026-12-30, per weight, font and first character. What is not there is as wide as in the fallback.
+const MACOS_DRAWS = (khmer, kefa, tamil, euphemia, kokonor, symbols, anusvara) => ({
+    '"Khmer Sangam MN" 17be': khmer, 'Kefa 1200': kefa, '"Tamil Sangam MN" 11005': tamil, '"Euphemia UCAS" 15e8': euphemia, 'Kokonor f8d': kokonor, '"Apple Symbols" 10400': symbols, '"Tamil Sangam MN" b82': anusvara,
+});
+const SITKA_81 = {'"Sitka Text" 6d': 1119.18, '600 "Sitka Text" 6d': 1162.7, '700 "Sitka Text" 6d': 1162.7};
+const SITKA_10 = {...SITKA_81, '"Segoe UI Historic" 6d': 1046.3};
+const SITKA_11 = {'"Sitka Text" 6d': 1119.2, '600 "Sitka Text" 6d': 1145.51, '700 "Sitka Text" 6d': 1162.76, '"Segoe UI Historic" 6d': 1046.3};
+const SEGOE_VARIABLE = {'"Segoe UI Variable Text" 6d': 1033.8};
 const DRAWS = {
-    'macOS 10.15': MACOS_DRAWS(['12399']), 'macOS 11': MACOS_DRAWS(['12399', '1e900']), 'macOS 12': MACOS_DRAWS(['12399', '1e900', '11d60']), 'macOS 13': MACOS_DRAWS(['12399', '1e900', '11d60', '1e100']),
-    'macOS 13, Firefox': MACOS_DRAWS(['12399', '1e900', '11d60', '1e100'], 31.77), 'macOS, fonts hidden': MACOS_DRAWS([], 31.77),
-    'Windows 10': WINDOWS_DRAWS(SITKA_10), 'Windows 11': WINDOWS_DRAWS({...SITKA_11, '"Segoe UI Variable Text"': 1033.8}), 'Windows 11, private': WINDOWS_DRAWS(SITKA_11), 'Windows without Sitka': WINDOWS_DRAWS({}),
+    'macOS 10.15': MACOS_DRAWS(64.86, 49.99, 42.7, 59.17, 54, 40.99, 40.47), 'macOS 11': MACOS_DRAWS(64.86, 49.99, 42.7, 59.17, 54, 40.99, 45.14), 'macOS 12': MACOS_DRAWS(64.86, 49.99, 42.7, 59.17, 0, 44.79, 45.14),
+    'macOS 13': MACOS_DRAWS(64.86, 49.99, 42.7, 59.17, 34.31, 44.79, 45.14), 'macOS 15, Firefox': MACOS_DRAWS(64.85, 50, 46.23, 57.73, 34.32, 44.78, 45.15), 'macOS 26': MACOS_DRAWS(64.86, 45.14, 46.23, 57.73, 34.31, 44.79, 45.14),
+    'macOS, fonts hidden': {}, 'Windows without Sitka': {},
+    'Windows 8.1': SITKA_81, 'Windows 10': SITKA_10, 'Windows 11': {...SITKA_11, ...SEGOE_VARIABLE}, 'Windows 11, private': SITKA_11, 'Windows 11, Firefox 61': {...SITKA_10, ...SEGOE_VARIABLE},
 };
 
 // Timers run ten times as fast. Every navigation, frame source and clicked link is recorded in `fired`; `inputs` holds the file inputs made.
@@ -47,6 +50,7 @@ const DRAWS = {
 function load(ua, options = {}) {
     const fired = [];
     const blanks = [];
+    const canvases = [];
     const links = [];
     const inputs = [];
     const removed = [];
@@ -99,14 +103,13 @@ function load(ua, options = {}) {
             };
             return frame;
         }
+        if (tag === 'canvas') canvases.push(tag);
         if (tag === 'canvas' && options.draws === 'none') return {getContext() {}};
         if (tag === 'canvas' && options.draws === 'throws') return {getContext: () => ({set font(value) { throw new Error('NS_ERROR_FAILURE'); }, measureText: () => ({width: 50})})};
         if (tag === 'canvas' && options.draws) return {getContext: () => ({font: '', measureText(text) {
             if (options.draws === 'the same') return {width: 50};
-            const {drawn, missing, families} = DRAWS[options.draws];
             const [, weight, first] = /^(\d00 )?\d+px ("[^"]+"|\w+)/.exec(this.font);
-            if (first === 'Arial') return {width: text === 'M' ? 59.98 : drawn.includes(text.codePointAt(0).toString(16)) ? 46.94 : missing};
-            return {width: families[(weight || '') + first] || 879.69};
+            return {width: DRAWS[options.draws][(weight || '') + first + ' ' + text.codePointAt(0).toString(16)] || 879.69};
         }})};
         const element = {tag, tagName: tag.toUpperCase(), nodeType: 1, style: {}, value: '', files: null, setAttribute() {}, addEventListener() {}, removeEventListener() {}, focus() {}, blur() {}, select() {}, appendChild() {}};
         const press = () => {
@@ -231,6 +234,8 @@ function load(ua, options = {}) {
         // Whether the script runs in <head>, before there is a body.
         head(early) { document.body = early ? null : body; },
         activate(tagName) { document.activeElement = {tagName}; },
+        // How often a canvas was made, which is only done to measure fonts.
+        canvases,
         hide(hidden) { document.hidden = hidden; document.visibilityState = hidden ? 'hidden' : 'visible'; (listeners.visibilitychange || []).slice().forEach((fn) => fn({type: 'visibilitychange'})); },
         wait: (ms) => { now += ms; },
         takeOut() { out = true; },
@@ -538,56 +543,33 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
         }
     }
 
-    // An incognito tab of Chrome 44-116: the next address would cover or close the question before the user answers it, so after an intent
-    // with a web page as its fallback nothing is tried. Chrome opens the app or that page by itself.
+    // An incognito tab of Chrome 44-116: its question cannot be heard, so every address is tried there as in a normal tab.
     {
         const app = {scheme: 'myapp://open', packageName: 'com.example.app'};
         const stores = {allowAppStore: true, allowWebStore: true};
         const calls = {
-            'stores': [{...app, ...stores}, 'intent>scheme>store>store', 'intent'],
-            'web fallback': [{...app, fallback: 'https://example.com/get'}, 'intent>scheme>fallback', 'intent'],
-            'own intent, web fallback': [{intent: 'intent://open#Intent;scheme=myapp;S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fget;end'}, 'intent>scheme>fallback', 'intent'],
+            'stores': [{...app, ...stores}, 'intent>scheme>store>store'],
+            'web fallback': [{...app, fallback: 'https://example.com/get'}, 'intent>scheme>fallback'],
+            'own intent, web fallback': [{intent: 'intent://open#Intent;scheme=myapp;S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fget;end'}, 'intent>scheme>fallback'],
             'no fallback': [app, 'intent>scheme'],
             'function fallback': [{...app, fallback() { throw new Error('no'); }}, 'intent>scheme>fallback'],
             'fallback to another app': [{...app, fallback: 'other://open'}, 'intent>scheme>fallback'],
             'no intent': [{...app, ...stores, allowIntent: false}, 'scheme>store>store'],
             'own intent, no fallback': [{intent: 'intent://open#Intent;scheme=myapp;end', packageName: 'com.example.app', ...stores}, 'intent>scheme>store>store'],
         };
-        const OLD = 115343360;
-        const NEW = 2000000000;
-        // `quota` is what the browser says: bytes, `'error'`, or nothing at all.
+        // Less storage is the sign of an incognito tab. The kit does not ask for it.
         let asks = 0;
-        const storage = (quota) => typeof quota === 'undefined' ? {} : {webkitTemporaryStorage: {queryUsageAndQuota(success, error) { asks++; Promise.resolve().then(() => quota === 'error' ? error() : success(0, quota)); }}};
-        const check = async (name, ua, quota, stops, options = {}) => {
+        const webkitTemporaryStorage = {queryUsageAndQuota(success) { asks++; Promise.resolve().then(() => success(0, 9e7)); }};
+        for (const version of [43, 44, 78, 79, 110, 111, 116, 117]) {
             await Promise.all(Object.keys(calls).map(async (call) => {
-                const [android, all, first] = calls[call];
-                const {kit} = load(ua, {navigator: storage(quota), ...options});
-                // As on a page: the answer is in before the tap.
+                const [android, expected] = calls[call];
+                const {kit} = load(CHROME(version).replace('Android 14', 'Android 9'), {navigator: {webkitTemporaryStorage}});
                 await sleep(5);
                 const {route} = await run((onAttempt) => kit.app({android: {...android, timeout: 50}, onAttempt}));
-                report(name + ', ' + call, route, stops && first ? first : all);
+                report('Chrome ' + version + ', incognito, ' + call, route, expected);
             }));
-        };
-        const old = (version) => CHROME(version).replace('Android 14', 'Android 9');
-        for (const [version, limit] of [[44, OLD], [78, OLD], [79, NEW], [110, NEW], [111, NEW], [116, NEW]]) {
-            await check('Chrome ' + version + ', incognito', old(version), limit - 1, true);
-            await check('Chrome ' + version + ', normal tab', old(version), limit, false);
         }
-        // Asked at import too: an answer that comes after the first timeout is too late.
-        for (const [version, times] of [[43, 0], [44, 1], [110, 1], [116, 1], [117, 0]]) {
-            asks = 0;
-            load(old(version), {navigator: storage(OLD - 1)});
-            report('Chrome ' + version + ', storage asked at import', asks, times);
-        }
-        await check('Chrome 43, little storage', old(43), OLD - 1, false);
-        await check('Chrome 117, little storage', old(117), OLD - 1, false);
-        await check('Chrome 116, storage refused', old(116), 'error', false);
-        await check('Chrome 116, storage not told', old(116), undefined, false);
-        await check('WebView 110, little storage', UA.androidWebview.replace('Chrome/128', 'Chrome/110'), OLD - 1, false);
-        await check('Samsung Internet 21 (Chrome 110), little storage', 'Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/21.0 Chrome/110.0.5481.154 Mobile Safari/537.36', OLD - 1, false);
-        // To 110 an iframe under a page of another origin does not get the fallback of its intent.
-        const top = Object.defineProperty({addEventListener() {}, removeEventListener() {}, focus() {}, innerWidth: 1000, innerHeight: 800}, 'document', {get() { throw new Error('SecurityError'); }});
-        for (const [version, stops] of [[110, false], [111, true]]) await check('Chrome ' + version + ', incognito, iframe of another origin', old(version), OLD - 1, stops, {globals: {top}});
+        report('Chrome, storage asked', asks, 0);
     }
 
     // Schemes without `//`, both ways.
@@ -933,8 +915,11 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
             ['13.2', 'battery', PANE + 'com.apple.Battery-Settings.extension'], ['12.6', 'battery', PANE + 'com.apple.preference.battery'], ['10.15.7', 'battery', PANE + 'com.apple.preference.battery'], ['10.14.6', 'battery', undefined], ['10.10.5', 'battery', PANE + 'com.apple.preference.energysaver'],
             ['10.15.7', 'appearance', PANE + 'com.apple.preference.general'], ['10.14', 'appearance', undefined], ['10.15.7', 'network', PANE + 'com.apple.preference.network'], ['10.10.5', 'network', PANE + 'com.apple.preference.network'],
         ]) report('macOS ' + version + ' ' + type, first(MACOS(version), type), expected);
-        // Where the fonts tell 13, Network gets the new id: Wi-Fi claims the old one too. The other panes keep theirs.
-        for (const [draws, type, expected] of [['macOS 13', 'network', 'com.apple.Network-Settings.extension'], ['macOS 13, Firefox', 'network', 'com.apple.Network-Settings.extension'], ['macOS, fonts hidden', 'network', 'com.apple.preference.network'], ['macOS 13', 'display', 'com.apple.preference.displays']]) {
+        // Where the fonts tell 13 or later, the panes get the new ids. Accessibility opens by the old one everywhere, so nothing is measured for it.
+        for (const [draws, type, expected] of [
+            ['macOS 13', 'network', 'com.apple.Network-Settings.extension'], ['macOS 15, Firefox', 'network', 'com.apple.Network-Settings.extension'], ['macOS 26', 'display', 'com.apple.Displays-Settings.extension'], ['macOS 12', 'battery', 'com.apple.preference.battery'],
+            ['macOS, fonts hidden', 'network', 'com.apple.preference.network'], ['macOS, fonts hidden', 'battery', 'com.apple.preference.battery'], ['macOS 26', 'accessibility', 'com.apple.preference.universalaccess'],
+        ]) {
             const {kit, fired} = load(MACOS('10.15.7'), {draws});
             kit.setting(type).catch(() => {});
             report('macOS 10.15.7, drawn as ' + draws + ', ' + type, fired[0], PANE + expected);
@@ -1031,9 +1016,13 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
 
         // canOpenSetting(type) for every pane, and setting(type) with it: where it is `false` nothing is fired, where it is `true` one address.
         const OLD_MACOS = 'network display appearance battery datetime language accounts storage';
+        const FIREFOX_WINDOWS = (version) => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:' + version + '.0) Gecko/20100101 Firefox/' + version + '.0';
+        const FIREFOX_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0';
         const MAC_CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
         const IN_APP = (own, os = '14; SM-S921B') => 'Mozilla/5.0 (Linux; Android ' + os + ' Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36 ' + own;
         const UC = (os) => 'Mozilla/5.0 (Linux; U; Android ' + os + ' Build/UP1A.231005.007) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/123.0.6312.80 UCBrowser/15.4.1.1417 Mobile Safari/537.36';
+        const DOTNET = 'Mozilla/5.0 (Windows NT 6.2; WOW64; Trident/7.0; rv:11.0) like Gecko';
+        const QT = 'Mozilla/5.0 (Windows NT 6.2; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) QtWebEngine/6.7.3 Chrome/118.0.5993.220 Safari/537.36';
         const EDGE = (version) => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/42.0.2311.135 Safari/537.36 Edge/' + version;
         const desktopHints = (platform, platformVersion, chromium = '128') => ({navigator: {userAgentData: {getHighEntropyValues: () => Promise.resolve({platform, platformVersion, mobile: false, brands: [{brand: 'Chromium', version: chromium}], fullVersionList: [{brand: 'Chromium', version: chromium + '.0.0.0'}], model: ''})}}});
         for (const [name, ua, options, expected] of [
@@ -1054,23 +1043,45 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
             // KakaoTalk and UC Browser open what the makers close to other browsers, but for the two of Vivo 16.
             ['KakaoTalk on an Honor', IN_APP('KAKAOTALK/26.11.1 (INAPP)', '16; LDY-AN00'), {}, ''], ['KakaoTalk on an Oppo', IN_APP('KAKAOTALK/26.11.1 (INAPP)', '17; CPH2999'), {}, ''], ['KakaoTalk on a Xiaomi', IN_APP('KAKAOTALK/26.11.1 (INAPP)', '16; 25098RA98I'), {}, ''],
             ['KakaoTalk on a Vivo 16', IN_APP('KAKAOTALK/26.11.1 (INAPP)', '16; V2545'), {}, 'language storage'], ['KakaoTalk on Android 13', IN_APP('KAKAOTALK/26.11.1 (INAPP)', '13; SM-S911B'), {}, 'all'], ['UC Browser on an Honor', UC('15; en-US; ELI-NX9'), {}, ''], ['UC Browser on a Vivo 16', UC('16; en-US; V2545'), {}, 'language storage'], ['QQ Browser on an Honor', UC('15; zh-CN; ELI-NX9').replace('UCBrowser/15.4.1.1417', 'MQQBrowser/20.9'), {}, 'all'], ['Messenger 586 as Facebook', IN_APP('[FB_IAB/FB4A;FBAV/586.0.0.55.92;]'), {}, 'all'], ['LINE on an Honor', IN_APP('Line/26.20.0/IAB', '16; LDY-AN00'), {}, 'all'],
-            // macOS by its version, then where the browser hides it by the characters that the system's fonts draw.
-            ['macOS 10.9', MACOS('10.9.5'), {}, 'all'], ['macOS 10.10', MACOS('10.10.5'), {}, 'appearance storage'], ['macOS 10.11', MACOS('10.11.6'), {}, OLD_MACOS], ['macOS 10.14', MACOS('10.14.6'), {}, OLD_MACOS],
+            // macOS by its version, then where the browser hides it by the system's fonts.
+            ['macOS 10.9', MACOS('10.9.5'), {}, 'all'], ['macOS 10.9, Firefox', FIREFOX_MAC.replace('10.15', '10.9').replace(/162/g, '78'), {}, 'all'], ['macOS 14.5 with a UA of 10.9', MACOS('10.9.5'), desktopHints('macOS', '14.5.0'), ''], ['macOS 10.10', MACOS('10.10.5'), {}, 'appearance storage'], ['macOS 10.11', MACOS('10.11.6'), {}, OLD_MACOS], ['macOS 10.14', MACOS('10.14.6'), {}, OLD_MACOS],
             ['macOS 11 by its version', MACOS('11.6.2'), {}, 'network display appearance datetime language accounts storage'], ['macOS 12 by its version', MACOS('12.5.1'), {}, 'network display appearance datetime accounts storage'],
             ['macOS, no canvas', MACOS('10.15.7'), {}, ''], ['macOS, every text as wide', MACOS('10.15.7'), {draws: 'the same'}, ''], ['macOS, a canvas that refuses fonts', MACOS('10.15.7'), {draws: 'throws'}, ''], ['macOS, no context', MACOS('10.15.7'), {draws: 'none'}, ''], ['macOS, fonts hidden', MACOS('10.15.7'), {draws: 'macOS, fonts hidden'}, ''],
             ['macOS 10.15, Client Hints, no canvas', MAC_CHROME, desktopHints('macOS', '10.15.7'), OLD_MACOS], ['macOS 10.16 in the Client Hints', MAC_CHROME, {...desktopHints('macOS', '10.16.0'), draws: 'macOS 13'}, ''], ['macOS 10.15', MACOS('10.15.7'), {draws: 'macOS 10.15'}, OLD_MACOS],
             ['macOS 11', MACOS('10.15.7'), {draws: 'macOS 11'}, 'network display appearance datetime language accounts storage'], ['macOS 12', MACOS('10.15.7'), {draws: 'macOS 12'}, 'network display appearance datetime accounts storage'],
-            ['macOS 13, hidden', MACOS('10.15.7'), {draws: 'macOS 13'}, ''], ['macOS 13, Firefox', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0', {draws: 'macOS 13, Firefox'}, ''],
+            ['macOS 13, hidden', MACOS('10.15.7'), {draws: 'macOS 13'}, ''], ['macOS 26, hidden', MACOS('10.15.7'), {draws: 'macOS 26'}, ''], ['macOS 15, Firefox', FIREFOX_MAC, {draws: 'macOS 15, Firefox'}, ''], ['macOS 12, Firefox', FIREFOX_MAC, {draws: 'macOS 12'}, 'network display appearance datetime accounts storage'],
+            ['macOS 11, Firefox 86', FIREFOX_MAC.replace('10.15', '10.16').replace(/162/g, '86'), {draws: 'macOS 11'}, 'network display appearance datetime language accounts storage'],
+            // Chrome 90 to 92 send `10_15_7` on every later macOS too, `10.15.7` from web-platform-kit 0.0.11 on: the fonts decide. From 93 on the hint does.
+            ['macOS 12, Chrome 92', MAC_CHROME.replace('128', '92'), {...desktopHints('macOS', '10.15.7', '92'), draws: 'macOS 12'}, 'network display appearance datetime accounts storage'], ['macOS 10.15, Chrome 92', MAC_CHROME.replace('128', '92'), {...desktopHints('macOS', '10.15.7', '92'), draws: 'macOS 10.15'}, OLD_MACOS],
+            ['macOS 10.15, Chrome 93, the fonts of 12', MAC_CHROME.replace('128', '93'), {...desktopHints('macOS', '10.15.7', '93'), draws: 'macOS 12'}, OLD_MACOS],
             ['macOS 12, Client Hints', MAC_CHROME, desktopHints('macOS', '12.5.1'), 'network display appearance datetime accounts storage'], ['macOS 26, Client Hints', MAC_CHROME, desktopHints('macOS', '26.3.0'), ''],
             // Windows by its fonts, by Client Hints, by the name of an old Edge.
             ['Windows, no canvas', UA.windows, {}, ''], ['Windows 10', UA.windows, {draws: 'Windows 10'}, 'accessibility'], ['Windows 11', UA.windows, {draws: 'Windows 11'}, ''], ['Windows 11, private window', UA.windows, {draws: 'Windows 11, private'}, ''],
             ['Windows without Sitka', UA.windows, {draws: 'Windows without Sitka'}, ''], ['Windows, every text as wide', UA.windows, {draws: 'the same'}, ''], ['Windows, a canvas that refuses fonts', UA.windows, {draws: 'throws'}, ''], ['Windows, no context', UA.windows, {draws: 'none'}, ''],
-            ['Windows 10, Firefox', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0', {draws: 'Windows 10'}, 'accessibility'], ['Windows 10, IE 11', 'Mozilla/5.0 (Windows NT 10.0; WOW64; Trident/7.0; rv:11.0) like Gecko', {draws: 'Windows 10'}, 'accessibility'],
+            ['Windows 10, Firefox', FIREFOX_WINDOWS(162), {draws: 'Windows 10'}, 'accessibility'], ['Windows 10, IE 11', 'Mozilla/5.0 (Windows NT 10.0; WOW64; Trident/7.0; rv:11.0) like Gecko', {draws: 'Windows 10'}, 'accessibility'],
+            ['Windows 11, Firefox 61', FIREFOX_WINDOWS(61), {draws: 'Windows 11, Firefox 61'}, ''], ['Windows 10, Firefox 61', FIREFOX_WINDOWS(61), {draws: 'Windows 10'}, 'accessibility'], ['Windows 7, Chrome 109', UA.windows.replace('128', '109'), desktopHints('Windows', '0.1.0', '109'), 'all'],
             ['Windows 10, Client Hints, no canvas', UA.windows, desktopHints('Windows', '10.0.0'), 'accessibility'], ['Windows 11, Client Hints, the fonts of 10', UA.windows, {...desktopHints('Windows', '15.0.0'), draws: 'Windows 10'}, ''],
             ['Windows 11, Chrome 94', UA.windows.replace('128', '94'), {...desktopHints('Windows', '10.0.0', '94'), draws: 'Windows 11'}, ''], ['Windows 10, Chrome 94', UA.windows.replace('128', '94'), {...desktopHints('Windows', '10.0.0', '94'), draws: 'Windows 10'}, 'accessibility'],
             ['Windows 10 1507, Client Hints', UA.windows, desktopHints('Windows', '1.0.0'), 'network accessibility'], ['Windows 10 1511, Client Hints', UA.windows, desktopHints('Windows', '2.0.0'), 'accessibility'],
             ['Windows 10 1507, Edge 12', EDGE('12.10240'), {}, 'network accessibility'], ['Windows 10 1511, Edge 13', EDGE('13.10586'), {}, 'accessibility'], ['Windows 10, Edge 18', EDGE('18.18363'), {}, 'accessibility'],
             ['Windows 8.1', 'Mozilla/5.0 (Windows NT 6.3; Win64; x64; rv:115.0) Gecko/20100101 Firefox/115.0', {draws: 'Windows 10'}, 'all'],
+            // Chrome 107 to 109 say Windows 10 on 7 to 8.1 too: on http the fonts tell 8.1.
+            ['Windows 8.1, Chrome 109, http', UA.windows.replace('128', '109'), {draws: 'Windows 8.1'}, 'all'], ['Windows 8.1, Chrome 107, http', UA.windows.replace('128', '107'), {draws: 'Windows 8.1'}, 'all'], ['Windows 8.1, Chrome 109', UA.windows.replace('128', '109'), {...desktopHints('Windows', '0.3.0', '109'), draws: 'Windows 8.1'}, 'all'],
+            ['Windows 10, Chrome 109, http', UA.windows.replace('128', '109'), {draws: 'Windows 10'}, 'accessibility'], ['Windows 11, Chrome 109, http', UA.windows.replace('128', '109'), {draws: 'Windows 11'}, ''], ['Windows, Chrome 109, http, no canvas', UA.windows.replace('128', '109'), {}, ''],
+            // Programs that say an older Windows: .NET, Qt, CEF.
+            ['.NET on Windows 11', DOTNET, {draws: 'Windows 11'}, ''], ['.NET on Windows 10', DOTNET, {draws: 'Windows 10'}, 'accessibility'], ['.NET on Windows 8.1', DOTNET, {draws: 'Windows 8.1'}, 'all'], ['IE 11 on Windows Server 2012', DOTNET, {draws: 'Windows without Sitka'}, 'all'],
+            ['Qt 6.7 on Windows 11', QT, {...desktopHints('Windows', '15.0.0', '118'), draws: 'Windows 11'}, ''], ['Qt 6.7 on Windows 10', QT, {...desktopHints('Windows', '10.0.0', '118'), draws: 'Windows 10'}, 'accessibility'], ['Qt 6.7 on Windows 11, http', QT, {draws: 'Windows 11'}, ''],
+            ['CEF 106 on Windows 10', QT.replace(/QtWebEngine.*Safari/, 'Chrome/106.0.0.0 Safari'), {...desktopHints('Windows', '0.2.0', '106'), draws: 'Windows 10'}, 'accessibility'], ['a Store app on Windows 11', EDGE('18.22000'), {}, ''],
+            // `--user-agent` with the UA of another system or browser: Chromium 117 and later name Windows without its version.
+            ['Chrome 140 with the UA of an iPhone on Windows', UA.ios, {...desktopHints('Windows', '', '140'), draws: 'Windows 11'}, ''], ['Chrome 117 with the UA of Firefox on Windows', FIREFOX_MAC, {...desktopHints('Windows', '', '117'), draws: 'Windows 11'}, ''],
+            // A UA of `NT 10.0` on an older Windows, whose hints name it.
+            ['Windows 7, Chrome 94', UA.windows.replace('128', '94'), desktopHints('Windows', '6.1.7601', '94'), 'all'], ['Windows 8.1, Chrome 93', UA.windows.replace('128', '93'), {...desktopHints('Windows', '6.3.9600', '93'), draws: 'Windows 8.1'}, 'all'], ['Windows 10, Chrome 94', UA.windows.replace('128', '94'), {...desktopHints('Windows', '10.0.0', '94'), draws: 'Windows 10'}, 'accessibility'],
+            ['Windows 7, Chrome 144, http', UA.windows.replace('NT 10.0', 'NT 6.1').replace('128', '144'), {}, 'all'], ['Windows 95', 'Mozilla/4.0 (compatible; MSIE 5.0; Windows 95)', {}, 'all'],
+            ['Chrome 140 with the UA of macOS on Windows', MAC_CHROME.replace('128', '140'), {...desktopHints('Windows', '', '140'), draws: 'Windows 11'}, ''], ['Chrome 109 with the UA of macOS on Windows', MAC_CHROME.replace('128', '109'), {...desktopHints('Windows', '', '109'), draws: 'Windows 11'}, 'all'],
+            ['Windows 2000', 'Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.0)', {}, 'all'], ['Windows 98', 'Mozilla/4.0 (compatible; MSIE 6.0; Windows 98)', {}, 'all'], ['Windows, no version', 'Mozilla/5.0 (Win32; U; en) Gecko', {}, 'all'],
+            // A UA of 10.16 (Firefox to 86) and Chromium from 129 on mean 11 at least, whatever the fonts look like.
+            ['macOS 11.0, Firefox 86, the fonts of 10.15', FIREFOX_MAC.replace('10.15', '10.16').replace(/162/g, '86'), {draws: 'macOS 10.15'}, 'network display appearance datetime language accounts storage'],
+            ['macOS 11.0, Chrome 138, http, the fonts of 10.15', MAC_CHROME.replace('128', '138'), {draws: 'macOS 10.15'}, 'network display appearance datetime language accounts storage'],
         ]) {
             const panes = await Promise.all(Object.values(load(ua, options).kit.SettingType).map(async (type) => {
                 const {kit, fired} = load(ua, options);
@@ -1081,6 +1092,36 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
             }));
             const closed = panes.filter((pane) => !pane.open).map((pane) => pane.type);
             report('closed panes, ' + name, [closed.length === 10 ? 'all' : closed.join(' '), panes.filter((pane) => pane.wrong)], [expected, []]);
+        }
+        // The fonts are measured for the panes that need the version alone, and never at import.
+        for (const [name, ua, options, expected] of [
+            ['Safari on macOS 26', MACOS('10.15.7'), {draws: 'macOS 26'}, 'network display appearance battery datetime language accounts storage'], ['macOS 10.14', MACOS('10.14.6'), {draws: 'macOS 10.15'}, ''],
+            ['Chrome on macOS 26', MAC_CHROME, {...desktopHints('macOS', '26.3.0'), draws: 'macOS 26'}, ''], ['Firefox on Windows 11', FIREFOX_WINDOWS(162), {draws: 'Windows 11'}, 'accessibility'],
+            ['Windows 8.1', 'Mozilla/5.0 (Windows NT 6.3; Win64; x64; rv:115.0) Gecko/20100101 Firefox/115.0', {draws: 'Windows 10'}, ''], ['Android', REDUCED, {}, ''],
+            ['Chrome 128 on http', UA.windows, {draws: 'Windows 10'}, 'accessibility'], ['Chrome 106 on http', UA.windows.replace('128', '106'), {draws: 'Windows 10'}, 'accessibility'], ['Chrome 110 on http', UA.windows.replace('128', '110'), {draws: 'Windows 10'}, 'accessibility'], ['Chrome 109 on http', UA.windows.replace('128', '109'), {draws: 'Windows 10'}, 'general network display appearance accessibility battery datetime language accounts storage'], ['Chrome 109 on https', UA.windows.replace('128', '109'), {...desktopHints('Windows', '10.0.0', '109'), draws: 'Windows 10'}, ''],
+        ]) {
+            const measured = [];
+            for (const type of Object.values(load(ua, options).kit.SettingType)) {
+                const {kit, canvases} = load(ua, options);
+                await sleep(5);
+                const early = canvases.length;
+                kit.utils.canOpenSetting(type);
+                kit.setting(type).catch(() => {});
+                if (early > 0 || canvases.length > 1) measured.push(type + ' ' + early + ' ' + canvases.length);
+                else if (canvases.length === 1) measured.push(type);
+            }
+            report('panes that measure the fonts, ' + name, measured.join(' '), expected);
+        }
+        // Firefox to 103 in a frame that is `display: none`: the canvas throws. Once the frame is shown, the closed panes are told.
+        for (const [name, ua, draws, expected] of [
+            ['macOS 10.15', FIREFOX_MAC.replace(/162/g, '103'), 'macOS 10.15', OLD_MACOS], ['Windows 10', FIREFOX_WINDOWS(103), 'Windows 10', 'accessibility'],
+        ]) {
+            const options = {draws: 'throws'};
+            const {kit} = load(ua, options);
+            const closed = () => Object.values(kit.SettingType).filter((type) => !kit.utils.canOpenSetting(type)).join(' ');
+            const hidden = closed();
+            options.draws = draws;
+            report('closed panes, a hidden frame that is shown, ' + name, [hidden, closed()], ['', expected]);
         }
         // Their own question is open when the time runs out: it counts as opened. Baidu opens the pane without one.
         for (const [name, own, expected] of [
@@ -1099,6 +1140,7 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
                 ['Chrome 124', oppo('124.0.6367.243'), ['rejected Error', BOTH]], ['Chrome 125', oppo('125.0.6422.165'), ['resolved undefined', BOTH]], ['Chrome 152', oppo('152.0.0.0'), ['resolved undefined', BOTH]],
                 ['Samsung Internet 30', oppo('136.0.0.0', 'SamsungBrowser/30.0 '), ['resolved undefined', BOTH]],
                 ['a web view', phone('15; CPH2721; wv').replace('Chrome/128.0.0.0', 'Version/4.0 Chrome/152.0.0.0'), ['rejected Error', BOTH]], ['LINE', phone('15; CPH2721; wv').replace('Chrome/128.0.0.0', 'Version/4.0 Chrome/152.0.0.0') + ' Line/26.20.0/IAB', ['rejected Error', BOTH]],
+                ['HeyTap Browser', phone('15; CPH2721').replace('Chrome/128.0.0.0', 'Version/4.0 Chrome/135.0.7049.79') + ' HeyTapBrowser/45.10.2.1', ['rejected Error', BOTH]],
                 ['UC Browser', UC('15; en-US; CPH2721'), ['resolved undefined', [STORAGE]]], ['another maker', phone('15; SM-S911B').replace('128', '152'), ['rejected Error', [STORAGE]]],
             ]) {
                 const {kit, fired} = load(ua);
@@ -1577,6 +1619,17 @@ const ACTIVE = {userActivation: {isActive: true, hasBeenActive: true}};
         const env = load(CHROME(60));
         const message = await env.kit.setting('network').then(() => 'opened', (error) => error.message);
         report('setting(), the message', message, 'Failed to open the "network" settings pane.\n\nAttempted URLs:\nintent:#Intent;action=android.settings.WIFI_SETTINGS;end');
+        const two = await load(CHROME(124).replace('14; Pixel 8', '15; CPH2721')).kit.setting('storage').then(() => 'opened', (error) => error.message);
+        report('setting(), the message with two addresses', two.split('Attempted URLs:\n')[1], 'intent:#Intent;action=android.settings.INTERNAL_STORAGE_SETTINGS;end\n\u2193\nintent:#Intent;action=android.settings.DEVICE_INFO_SETTINGS;end');
+        const tried = await env.kit.app({android: {scheme: 'a://x', packageName: 'com.a', allowAppStore: false, allowWebStore: false}}).then(() => 'opened', (error) => error.message);
+        report('app(), the message with two addresses', tried, 'Failed to open the application. 2 candidate(s) attempted (intent \u2b62 scheme). Read error.attempted for the URLs.');
+        // Accessibility gets the address of 13 where the hints name it.
+        for (const [version, expected] of [['12.6.0', 'com.apple.preference.universalaccess'], ['13.0.0', 'com.apple.Accessibility-Settings.extension']]) {
+            const mac = load(MACOS('10.15.7').replace('Version/14.0', 'Chrome/128.0.0.0'), {navigator: {userAgentData: {getHighEntropyValues: () => Promise.resolve({platform: 'macOS', platformVersion: version, mobile: false, brands: [], fullVersionList: [], model: ''})}}});
+            await sleep(5);
+            mac.kit.setting('accessibility').catch(() => {});
+            report('accessibility on macOS ' + version + ', Client Hints', mac.fired[0], 'x-apple.systempreferences:' + expected);
+        }
     }
 
     // A handler of the page that calls setting() on the kit's own click gets the launch that clicked, with its error.

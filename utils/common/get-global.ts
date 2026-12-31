@@ -48,11 +48,6 @@ export interface DocumentLike extends Document {
     msHidden?: boolean;
 }
 
-// `navigator.webkitTemporaryStorage` of Chromium.
-export interface TemporaryStorageLike {
-    queryUsageAndQuota(success: (usage: number, quota: number) => void, error: () => void): void;
-}
-
 // An entry of `navigator.getInstalledRelatedApps()`.
 export interface RelatedApplicationLike {
     platform?: string;
@@ -60,8 +55,6 @@ export interface RelatedApplicationLike {
 }
 
 export interface NavigatorLike extends Navigator {
-    webkitTemporaryStorage?: TemporaryStorageLike;
-
     getInstalledRelatedApps?(): Promise<RelatedApplicationLike[]>;
 }
 

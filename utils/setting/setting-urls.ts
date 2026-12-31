@@ -53,7 +53,7 @@ export const SETTING_URL: Record<'android' | 'windows' | 'macos' | 'macos13', Re
     },
     macos: {
         // Browser:     All browsers on macOS
-        // Version:     macOS 10.10 to 12, and later ones that report 10.15
+        // Version:     macOS 10.10 to 12, and later ones whose version is not told
         // Bug:         From 13 on the old ids of General and Storage lead nowhere. The other old ids still lead to a page.
         // Rationale:   So both have the id of 13. System Preferences shows all panes for one it does not know. Read, not run.
         // Sources:     https://github.com/bvanpeski/SystemPreferences/blob/main/macos_preferencepanes-Ventura.md

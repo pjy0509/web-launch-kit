@@ -307,8 +307,6 @@ interface LaunchKitInstance {
      *
      * While a call is pending, another one returns the same promise, except while a function `fallback` runs.
      * A missing `trackId` / `productId` is looked up with a blocking request if a store is allowed.
-     * In incognito Chrome 44-116 on Android an `intent` with an http(s) fallback can be the only candidate, and `all-failed`
-     * can come while Chrome's prompt is still open.
      *
      * @returns Rejects with a {@link LaunchError}: `unsupported-os`, `no-candidates` or `all-failed`.
      */
@@ -380,7 +378,7 @@ interface LaunchKitInstance {
      * 2 - Opens the Network page
      * </pre>
      *
-     *   <li><b>Network</b>: Firefox, Internet Explorer and http pages</li>
+     *   <li><b>Network</b>: Firefox, Internet Explorer, Chromium browsers to 94 and http pages</li>
      * <pre>
      *           ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━▶  ³
      *         ●─○                                ²
@@ -1457,7 +1455,7 @@ interface LaunchKitInstance {
      * 2 - Asks, then opens Chrome. The call resolves while it asks
      * </pre>
      *
-     *   <li><b>Other apps of Meta</b></li>
+     *   <li><b>Other apps of Meta (not WhatsApp)</b></li>
      * <pre>
      * ◀┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈▶  ¹
      * ◀───────────────────────────────────────▶
@@ -1552,20 +1550,18 @@ interface LaunchKitInstance {
      *
      *   <li><b>UC Browser</b></li>
      * <pre>
-     * ◀───────────────────────────────────────▶  ¹
+     * ◀┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈▶  ¹
      * ◀───────────────────────────────────────▶
      *                                            UC Browser version
-     * 1 - Asks, then opens Chrome. The call rejects where that takes
-     *     longer than 1 s
+     * 1 - Refused
      * </pre>
      *
      *   <li><b>QQ Browser</b></li>
      * <pre>
-     * ◀───────────────────────────────────────▶  ¹
+     * ◀┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈▶  ¹
      * ◀───────────────────────────────────────▶
      *                                            QQ Browser version
-     * 1 - Asks, then opens Chrome. The call rejects where that takes
-     *     longer than 1 s
+     * 1 - Refused
      * </pre>
      *
      *   <li><b>Other in-app browsers</b></li>
@@ -1665,7 +1661,7 @@ interface LaunchKitInstance {
      * 1 - Refused
      * </pre>
      *
-     *   <li><b>Other apps of Meta</b></li>
+     *   <li><b>Other apps of Meta (not WhatsApp)</b></li>
      * <pre>
      * ◀┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈▶  ¹
      * ◀───────────────────────────────────────▶
@@ -1805,17 +1801,7 @@ interface LaunchKitInstance {
      * 1 - Refused
      * </pre>
      *
-     *   <li><b>UC Browser, https URLs</b></li>
-     * <pre>
-     *                        ●────────────────▶  ²
-     * ◀┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈○                   ¹
-     * ◀──────────────────────┼────────────────▶
-     *                       17.3                 iOS version
-     * 1 - Refused
-     * 2 - Not refused. Not known whether it opens
-     * </pre>
-     *
-     *   <li><b>UC Browser, http URLs</b></li>
+     *   <li><b>UC Browser</b></li>
      * <pre>
      * ◀┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈▶  ¹
      * ◀───────────────────────────────────────▶
